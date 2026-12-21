@@ -35,7 +35,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 
-use crate::semantic::embedding::RETRY_DELAYS;
+use crate::retry::{MODEL_RETRY, RetryPolicy, Verdict, retry_after_header, retrying};
 use crate::semantic::mineru::chunker::{Chunk, Element, UNIT_SEPARATOR, clip, element_range, sentences};
 use crate::semantic::mineru::references::RefKind;
 use crate::semantic::progress::{Lane, Progress, TargetId};
@@ -189,6 +189,8 @@ pub(crate) enum EnrichError {
     Status {
         status: u16,
         body: String,
+        /// The response's `Retry-After`.
+        retry_after: Option<Duration>,
     },
     #[error("enrichment response is invalid: {0}")]
     Response(String),
@@ -232,7 +234,7 @@ struct ChatClient {
     endpoint: String,
     model: ChatModel,
     api_key: Option<SecretString>,
-    retry_delays: [Duration; 2],
+    retry: RetryPolicy,
     requests: Semaphore,
 }
 
@@ -315,7 +317,7 @@ impl Enricher {
                     endpoint: format!("{}/chat/completions", model.base_url.as_str().trim_end_matches('/')),
                     model: model.clone(),
                     api_key: api_keys.get(&model.name).cloned(),
-                    retry_delays: RETRY_DELAYS,
+                    retry: MODEL_RETRY,
                     requests: Semaphore::new(model.concurrency.max(1)),
                 };
                 Ok((model.name.clone(), client))
@@ -530,16 +532,7 @@ impl ChatClient {
             .map_err(|error| EnrichError::Transport(format!("request limit closed: {error}")))?;
         sent();
         let body = self.body(target, input, image);
-        let mut attempt = 0;
-        loop {
-            match self.request(&body).await {
-                Err(error) if is_retryable(&error) && attempt < self.retry_delays.len() => {
-                    tokio::time::sleep(self.retry_delays[attempt]).await;
-                    attempt += 1;
-                }
-                result => return result,
-            }
-        }
+        retrying(&self.retry, || self.request(&body), verdict).await
     }
 
     fn body(&self, target: Target, input: &str, image: Option<&Image<'_>>) -> Value {
@@ -592,10 +585,12 @@ impl ChatClient {
         let response = request.send().await.map_err(|error| self.transport_error(error))?;
         let status = response.status();
         if !status.is_success() {
+            let retry_after = retry_after_header(response.headers());
             let text = response.text().await.unwrap_or_default();
             return Err(EnrichError::Status {
                 status: status.as_u16(),
                 body: safe_text(&text.chars().take(200).collect::<String>()),
+                retry_after,
             });
         }
         let value: Value = response.json().await.map_err(|error| {
@@ -619,14 +614,21 @@ impl ChatClient {
     }
 }
 
-fn is_retryable(error: &EnrichError) -> bool {
+fn verdict(error: &EnrichError) -> Verdict {
     match error {
-        EnrichError::Transport(_) => true,
+        EnrichError::Transport(_) => Verdict::Retry(None),
         EnrichError::Status {
             status,
+            retry_after,
             ..
-        } => *status == reqwest::StatusCode::TOO_MANY_REQUESTS.as_u16() || *status >= 500,
-        EnrichError::Response(_) | EnrichError::Task(_) => false,
+        } if *status == reqwest::StatusCode::TOO_MANY_REQUESTS.as_u16() || *status >= 500 => {
+            Verdict::Retry(*retry_after)
+        }
+        EnrichError::Status {
+            ..
+        }
+        | EnrichError::Response(_)
+        | EnrichError::Task(_) => Verdict::Final,
     }
 }
 
@@ -1060,7 +1062,11 @@ mod tests {
             .collect();
         let mut enricher = Enricher::new(config, &keys, dir).expect("enricher");
         for client in enricher.clients.values_mut() {
-            client.retry_delays = [Duration::from_millis(1); 2];
+            client.retry = crate::retry::RetryPolicy {
+                base_delay: Duration::from_millis(1),
+                cap: Duration::from_millis(1),
+                ..MODEL_RETRY
+            };
         }
         enricher
     }
@@ -1455,7 +1461,7 @@ mod tests {
         let error = enricher.enrich("Paper", &mut chunks, &no_images(), 0, &NoProgress).await.expect_err("fails");
         assert!(error.to_string().contains("500") && error.to_string().contains("model crashed"), "{error}");
         assert_eq!(chunks[0].enrichment, None);
-        failing.assert_calls(3);
+        failing.assert_calls(MODEL_RETRY.total_attempts.get() as usize);
         failing.delete();
 
         let mut rejected = server.mock(|when, then| {

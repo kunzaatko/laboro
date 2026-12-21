@@ -316,11 +316,27 @@ pub(crate) enum SearchError {
     },
     #[error("the embedding endpoint returned no vector for the query")]
     NoVector,
+    #[error("retrieval profile {profile:?} is unavailable: {reason}")]
+    Unavailable {
+        profile: String,
+        reason: String,
+    },
     #[error("{field:?} has no facets; facetable fields: {facetable}")]
     NotFacetable {
         field: String,
         facetable: String,
     },
+}
+
+impl SearchError {
+    /// The embedding endpoint or the reranker answered 429 to the last of its retries.
+    pub(crate) fn is_rate_limited(&self) -> bool {
+        match self {
+            Self::Embedding(error) => error.is_rate_limited(),
+            Self::Rerank(error) => error.is_rate_limited(),
+            _ => false,
+        }
+    }
 }
 
 /// The values of a filter field in a profile's index, with their counts.
@@ -586,6 +602,8 @@ pub(crate) struct Searcher {
     embedders: BTreeMap<String, EmbeddingClient>,
     /// Clients of the rerankers the profiles use, by reranker name.
     rerankers: BTreeMap<String, RerankClient>,
+    /// Profiles that cannot run, with why (an endpoint's or reranker's API key is not set).
+    unavailable: BTreeMap<String, String>,
 }
 
 impl Searcher {
@@ -600,11 +618,23 @@ impl Searcher {
             store,
             embedders,
             rerankers,
+            unavailable: BTreeMap::new(),
         }
+    }
+
+    /// Marks profiles that cannot run, with why.
+    pub(crate) fn with_unavailable(mut self, unavailable: BTreeMap<String, String>) -> Self {
+        self.unavailable = unavailable;
+        self
     }
 
     pub(crate) fn profiles(&self) -> &Profiles {
         &self.profiles
+    }
+
+    /// The profiles that cannot run, with why.
+    pub(crate) fn unavailable(&self) -> &BTreeMap<String, String> {
+        &self.unavailable
     }
 
     /// The named profile, or the default one.
@@ -752,6 +782,12 @@ impl Searcher {
         profile: Option<&str>,
     ) -> Result<Searched, SearchError> {
         let profile = self.profile(profile)?;
+        if let Some(reason) = self.unavailable.get(&profile.name) {
+            return Err(SearchError::Unavailable {
+                profile: profile.name.clone(),
+                reason: reason.clone(),
+            });
+        }
         let index = self.profiles.indexes.get(&profile.index).ok_or_else(|| SearchError::UnknownProfile {
             name: profile.name.clone(),
             known: String::new(),

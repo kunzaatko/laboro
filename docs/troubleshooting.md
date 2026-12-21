@@ -34,6 +34,23 @@ write through the web API with `--write-backend web`. See
   and Laboro has already retried. Wait (the error names Zotero's `Retry-After`
   when it sends one) and run again.
 
+## An embedding, rerank or enrichment provider answers 429
+
+Laboro retries 429 and 5xx answers up to five times with exponential backoff
+(at most 1, 2, 4, 8 and 16 s, randomised), or after the provider's
+`Retry-After` when that is longer. A `Retry-After` over a minute fails at
+once. If the limit persists, the command or the search fails and says so; in
+MCP, the agent is told the search would have run without the limit. Lower
+`concurrency` of the endpoint, or run fewer searches at once.
+
+## A retrieval profile is unavailable
+
+When a variable named by an endpoint's or reranker's `api_key_env` is not set
+in the environment the MCP server starts in, the profiles that need it
+cannot run; the others can. The server instructions and the search error name
+the variable. Set it where the MCP client starts `laboro mcp` and restart the
+server.
+
 ## MinerU runs out of memory in the Podman pod
 
 Extraction ends with "MinerU at … stopped answering", and `podman ps -a` shows

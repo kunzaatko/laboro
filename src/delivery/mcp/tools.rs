@@ -443,7 +443,12 @@ impl ZoteroLibraryTools {
         Parameters(params): Parameters<SemanticSearchParams>,
     ) -> Result<CallToolResult, McpError> {
         let query = params.validated_query().map_err(|message| McpError::invalid_params(message, None))?.to_owned();
-        let searcher = self.semantic.as_ref().map_err(|message| McpError::invalid_params(message.clone(), None))?;
+        let searcher = self.semantic.as_ref().map_err(|message| {
+            McpError::internal_error(
+                format!("{message}. Only the user can change this (the configuration or the MCP server's environment, then a restart)."),
+                None,
+            )
+        })?;
         let filter = params
             .filter
             .as_ref()
@@ -454,18 +459,10 @@ impl ZoteroLibraryTools {
             filter,
             include_bibliography: params.include_bibliography,
         };
-        let searched =
-            searcher.search(&query, params.limit, &filters, params.profile.as_deref()).await.map_err(|error| {
-                match error {
-                    SearchError::CollectionMissing {
-                        ..
-                    } => McpError::resource_not_found(error.to_string(), None),
-                    SearchError::UnknownProfile {
-                        ..
-                    } => McpError::invalid_params(error.to_string(), None),
-                    _ => McpError::internal_error(error.to_string(), None),
-                }
-            })?;
+        let searched = searcher
+            .search(&query, params.limit, &filters, params.profile.as_deref())
+            .await
+            .map_err(|error| search_failure(&error))?;
         if let Some(log) = &self.usage_log {
             log.record(&searched.spent, &UsageContext::now("mcp", Some("zotero_semantic_search"))).await;
         }
@@ -937,8 +934,24 @@ fn with_profile_enum(tool: &mut Tool, profiles: &crate::semantic::profiles::Prof
 /// Tools come from the router; resources and instructions from [`resources`].
 #[tool_handler]
 impl ServerHandler for ZoteroLibraryTools {
+    /// Runs a tool; a known tool's failure is a tool result with `isError`, which clients show the
+    /// model, not a protocol error. An unknown tool stays a protocol error.
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let router = Self::tool_router();
+        let known = router.has_route(&request.name);
+        let called = router.call(rmcp::handler::server::tool::ToolCallContext::new(self, request, context)).await;
+        match called {
+            Err(error) if known => Ok(CallToolResult::error(vec![ContentBlock::text(error.message)]).into()),
+            called => called,
+        }
+    }
+
     fn get_info(&self) -> ServerConfig {
-        resources::server_info(self.semantic.as_ref().ok().map(|searcher| searcher.profiles()))
+        resources::server_info(self.semantic.as_deref().map_err(String::as_str))
     }
 
     /// The router's tools, with the configured profile names as the `profile` enum of
@@ -997,6 +1010,38 @@ impl ServerHandler for ZoteroLibraryTools {
 // =========================================================================
 // Helpers
 // =========================================================================
+
+/// What went wrong in a semantic search, for the agent: what failed, whether retrying can help and
+/// what only the user can fix.
+fn search_failure(error: &SearchError) -> McpError {
+    let attempts = crate::retry::MODEL_RETRY.total_attempts;
+    match error {
+        SearchError::UnknownProfile {
+            ..
+        } => McpError::invalid_params(error.to_string(), None),
+        _ if error.is_rate_limited() => McpError::internal_error(
+            format!(
+                "The search did not run: the provider rate-limited it (HTTP 429) through {attempts} attempts with \
+                 backoff ({error}). It would have run without the rate limit: retry in a minute or run fewer \
+                 searches at once."
+            ),
+            None,
+        ),
+        SearchError::Unavailable {
+            ..
+        } => McpError::internal_error(
+            format!(
+                "{error}. The user has to fix this in the MCP server's environment or configuration and restart \
+                 the server; other profiles may work."
+            ),
+            None,
+        ),
+        SearchError::CollectionMissing {
+            ..
+        } => McpError::internal_error(format!("The index is not built: {error}. Only the user can run this."), None),
+        _ => McpError::internal_error(format!("The search failed: {error}"), None),
+    }
+}
 
 /// A read's result: the whole result as `structuredContent`, and for clients that read `content`,
 /// its JSON without the text followed by the text itself as Markdown.
@@ -2119,16 +2164,70 @@ mod tests {
         assert!(info.capabilities.resources.is_some() && info.capabilities.tools.is_some());
     }
 
+    /// A searcher over the sample profiles whose Qdrant does not answer.
+    fn offline_searcher() -> Searcher {
+        let qdrant = crate::semantic::qdrant::QdrantConfig {
+            url: "http://127.0.0.1:9".parse().expect("url"),
+            rest_url: "http://127.0.0.1:9".parse().expect("url"),
+            api_key_env: None,
+        };
+        let store = crate::semantic::qdrant::QdrantStore::new(&qdrant, "c", None).expect("store");
+        Searcher::new(crate::config::sample_profiles(), store, Default::default(), Default::default())
+    }
+
+    const UNSET: &str = "rerankers.cohere.api_key_env: environment variable COHERE_KEY is not set";
+
     #[test]
-    fn instructions_list_every_profile_and_the_default() {
-        let profiles = crate::config::sample_profiles();
-        let instructions = resources::instructions(Some(&profiles));
-        let retrieval = profiles.retrieval.as_ref().expect("the sample has profiles");
+    fn instructions_list_every_profile_the_default_and_why_one_cannot_run() {
+        let searcher = offline_searcher();
+        let retrieval = searcher.profiles().retrieval.clone().expect("the sample has profiles");
+        let searcher = searcher.with_unavailable([(retrieval.default.clone(), UNSET.to_owned())].into());
+        let instructions = resources::instructions(Ok(&searcher));
         for name in retrieval.profiles.keys() {
             assert!(instructions.contains(&format!("  - `{name}`")), "{name}: {instructions}");
         }
-        assert!(instructions.contains(&format!("  - `{}` (default): ", retrieval.default)), "{instructions}");
-        assert!(resources::instructions(None).contains("not configured"));
+        let default =
+            instructions.lines().find(|line| line.starts_with(&format!("  - `{}` (default): ", retrieval.default)));
+        assert!(default.is_some_and(|line| line.contains(UNSET)), "{instructions}");
+        assert!(
+            resources::instructions(Err("qdrant.api_key_env: environment variable Q is not set"))
+                .contains("Q is not set")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_profile_says_why_before_any_request() {
+        let mock = httpmock::MockServer::start();
+        let cache = tempfile::tempdir().expect("dir");
+        let searcher = offline_searcher();
+        let default = searcher.profiles().retrieval.as_ref().expect("profiles").default.clone();
+        let server = resource_server(&mock, cache.path())
+            .await
+            .with_semantic(Ok(searcher.with_unavailable([(default, UNSET.to_owned())].into())));
+        let params: SemanticSearchParams =
+            serde_json::from_value(serde_json::json!({"query": "attention"})).expect("params");
+        let error = server.zotero_semantic_search(Parameters(params)).await.expect_err("unavailable");
+        assert!(error.message.contains(UNSET), "the reason, not Qdrant's failure: {}", error.message);
+    }
+
+    #[test]
+    fn rate_limits_of_the_embedding_endpoint_and_the_reranker_are_recognised() {
+        use crate::semantic::embedding::EmbeddingError;
+        use crate::semantic::rerank::RerankError;
+        let embedding = |status| EmbeddingError::Status {
+            status,
+            body: String::new(),
+            retry_after: None,
+        };
+        let rerank = |status| RerankError::Status {
+            status,
+            body: String::new(),
+            retry_after: None,
+        };
+        assert!(SearchError::Embedding(embedding(429)).is_rate_limited());
+        assert!(SearchError::Rerank(rerank(429)).is_rate_limited());
+        assert!(!SearchError::Rerank(rerank(503)).is_rate_limited());
+        assert!(search_failure(&SearchError::Rerank(rerank(429))).message.contains("would have run"));
     }
 
     #[test]
@@ -2169,14 +2268,7 @@ mod tests {
         let unconfigured = resource_server(&mock, cache.path()).await;
         let error = unconfigured.read_resource_uri("laboro://search/facets/tags").await.expect_err("no index");
         assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
-        let qdrant = crate::semantic::qdrant::QdrantConfig {
-            url: "http://127.0.0.1:9".parse().expect("url"),
-            rest_url: "http://127.0.0.1:9".parse().expect("url"),
-            api_key_env: None,
-        };
-        let store = crate::semantic::qdrant::QdrantStore::new(&qdrant, "c", None).expect("store");
-        let searcher = Searcher::new(crate::config::sample_profiles(), store, Default::default(), Default::default());
-        let server = resource_server(&mock, cache.path()).await.with_semantic(Ok(searcher));
+        let server = resource_server(&mock, cache.path()).await.with_semantic(Ok(offline_searcher()));
         for (uri, named) in [
             ("laboro://search/facets/title", "tags"),
             ("laboro://search/facets/journal", "item_type"),
