@@ -154,7 +154,7 @@ its parent item's metadata hash with what the index's collection holds:
 | `update-metadata` | same content, but the parent item's metadata changed (or stale points are left over): the payload is updated without re-embedding |
 | `unchanged` | nothing to do |
 | `skip` | not an indexable PDF, or the file is unavailable |
-| `delete` | indexed, but no longer in the library (`--all` only) |
+| `delete` | indexed, but in Zotero's trash (any selection) or no longer in the library (`--all` only) |
 
 Document points are planned per index as well: how many items need their point
 written (new, or with a changed fingerprint or metadata), how many are

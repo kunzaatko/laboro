@@ -184,6 +184,8 @@ pub(crate) struct ExtractPlan {
     /// The resolved parent items in scope, once each and sorted by key, with or without
     /// attachments (document points cover them all).
     pub(crate) parents: Vec<ResolvedParentItem>,
+    /// Keys of the items in Zotero's trash and of their children, whatever the selection.
+    pub(crate) trashed: BTreeSet<String>,
 }
 
 impl ExtractPlan {
@@ -309,6 +311,7 @@ impl ExtractService {
         let mut rows = Vec::new();
         progress.step(Step::ListingLibrary);
         let parents = self.resolve_parents(selectors, &mut rows).await?;
+        let trashed = self.source.trashed_keys().await?;
         let mut items: BTreeMap<String, ResolvedParentItem> = BTreeMap::new();
         for parent in &parents {
             items.entry(parent.key.clone()).or_insert_with(|| ResolvedParentItem {
@@ -377,6 +380,7 @@ impl ExtractService {
         Ok(ExtractPlan {
             rows,
             parents: items.into_values().collect(),
+            trashed,
         })
     }
 

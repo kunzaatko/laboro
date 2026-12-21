@@ -15,7 +15,7 @@
 //! `version` merged in) so the semantic capability can project payloads from a constant field
 //! allowlist; generated SDK types never cross the Zotero boundary.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::convert::TryInto;
 use std::future::Future;
 use std::num::NonZeroU64;
@@ -254,6 +254,54 @@ where
             parents.push(self.curate_listed_parent(item, attachments)?);
         }
         Ok(parents)
+    }
+
+    /// Keys of the items in Zotero's trash, including the children of trashed parents.
+    pub(crate) async fn trashed_keys(&self) -> Result<BTreeSet<String>, IndexingSourceError> {
+        let lt = types::LibraryType::from(self.library_type);
+        let limit = self.listing_limit();
+        let mut keys = BTreeSet::new();
+        paged(
+            PageEnd::TotalOrShort,
+            limit,
+            |start| async move {
+                let sdk = self.gateway().sdk().clone();
+                let library_id = self.library_id;
+                let rv = self
+                    .gateway()
+                    .execute(RequestClass::get(), move || {
+                        let sdk = sdk.clone();
+                        async move {
+                            let request = sdk
+                                .list_trashed_items()
+                                .library_type(lt)
+                                .library_id(library_id)
+                                .start(start)
+                                .zotero_api_version(3);
+                            match limit {
+                                Some(limit) => request.limit(limit),
+                                None => request,
+                            }
+                            .send()
+                            .await
+                        }
+                    })
+                    .await
+                    .map_err(map_progenitor_error)?;
+                let versioned = ZoteroService::<TClient>::versioned(rv);
+                Ok(Page {
+                    len: versioned.data.len() as u64,
+                    total: versioned.total_results,
+                    data: versioned.data,
+                })
+            },
+            |page| {
+                keys.extend(page.into_iter().map(|item| item.key));
+                Ok(())
+            },
+        )
+        .await?;
+        Ok(keys)
     }
 
     /// Reads all direct attachment-child metadata without probing local files or requesting web

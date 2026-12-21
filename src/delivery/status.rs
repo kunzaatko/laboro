@@ -715,6 +715,12 @@ impl StatusReport {
             ]
         });
         section(&mut out, "Coverage", &self.coverage, |coverage| {
+            // A scoped status knows only what a sync removes whatever its scope (trashed items).
+            let removed = if self.scope.all {
+                "not in library"
+            } else {
+                "to remove"
+            };
             let mut rows = Vec::new();
             for (name, coverage) in coverage {
                 let share = coverage
@@ -726,11 +732,10 @@ impl StatusReport {
                     counted_change(coverage.update_metadata, "metadata updates", Change::Modify),
                     counted_change(coverage.not_indexed, "not indexed", Change::Add),
                 ];
-                if self.scope.all {
-                    parts.push(coverage.no_longer_in_library.map_or_else(
-                        || "not in library unknown (incomplete listing)".to_owned(),
-                        |count| counted_change(count, "not in library", Change::Delete),
-                    ));
+                match coverage.no_longer_in_library {
+                    Some(count) => parts.push(counted_change(count, removed, Change::Delete)),
+                    None if self.scope.all => parts.push("not in library unknown (incomplete listing)".to_owned()),
+                    None => {}
                 }
                 rows.push((format!("{name} chunks"), parts.join(", ")));
                 if let Some(documents) = &coverage.documents {
@@ -743,7 +748,7 @@ impl StatusReport {
                         counted_change(documents.to_write, "to write", Change::Add),
                     ];
                     if let Some(count) = documents.no_longer_in_library {
-                        parts.push(counted_change(count, "not in library", Change::Delete));
+                        parts.push(counted_change(count, removed, Change::Delete));
                     }
                     rows.push((format!("{name} documents"), parts.join(", ")));
                 }
@@ -1270,6 +1275,7 @@ mod tests {
                 TargetRow::new("P3".into(), "A3".into()),
             ],
             parents: Vec::new(),
+            trashed: Default::default(),
         };
         assert_eq!(
             Listing::of(&plan),

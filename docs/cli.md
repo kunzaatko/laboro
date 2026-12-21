@@ -82,7 +82,7 @@ Usage: laboro index [OPTIONS] <COMMAND>
 | Command | Description |
 | --- | --- |
 | `extract` | Extract PDFs through MinerU into the cache |
-| `sync` | Index the selection; with `--all`, also remove what left the library |
+| `sync` | Index the selection and remove what is in the trash; with `--all`, also what left the library |
 | `rebuild` | Re-index the selection, recreating collections whose layout changed |
 | `eval` | Measure retrieval quality on a query file |
 | `search` | Search with a retrieval profile |
@@ -106,7 +106,7 @@ Usage: laboro index extract [OPTIONS] <--collection <NAME_OR_KEY>...|--item <TIT
 
 ### `laboro index sync`
 
-Index the selection; with `--all`, also remove what left the library
+Index the selection and remove what is in the trash; with `--all`, also what left the library
 
 ```text
 Usage: laboro index sync [OPTIONS] <--collection <NAME_OR_KEY>...|--item <TITLE_OR_KEY>...|--all>
