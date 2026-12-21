@@ -367,8 +367,7 @@ lists filter values (`laboro://search/facets/{field}`); see
 ## `laboro index search`
 
 `index search` runs one query from the command line, through the same path as
-the MCP tool, and prints the hits with their score, level, item, pages, page
-link and the start of the text, then what the search spent, or with `--json`
+the MCP tool, and prints a block per hit, then what the search spent, or with `--json`
 `{"hits": [...], "usage": {...}}`, the hits as the MCP tool returns them. When a
 [relevance threshold](#relevance-threshold) dropped every hit, it says so (with
 `--json`, in a `summary` member):
@@ -379,6 +378,17 @@ laboro index search --profile notation "S-system" --limit 5 --json
 laboro index search "loss function" --filter '{"must": [{"key": "year", "range": {"gte": 2020}}]}'
 ```
 
+```text
+1. Can History Be Open Source?
+   Rosenzweig et al. 2006 · pp. 117–118 · ABCD2345 · chunk 0.8123
+   3 Methods › 3.2 Reconstruction
+   zotero://open-pdf/library/items/PDFKEY01?page=117
+   matched figure 3
+   │ History is written by many hands, and the excerpt of a passage is
+   │ wrapped to the width of the terminal.
+```
+
+On a terminal the title is bold, the excerpt italic and the link clickable.
 `--filter` takes the same filter object as the MCP tool.
 
 It takes no lock and writes nothing but its line of the

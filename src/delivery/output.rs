@@ -941,6 +941,13 @@ impl Look {
         greys: false,
     };
 
+    /// Colours without greys, for tests of styled output.
+    #[cfg(test)]
+    pub(crate) const COLOURS: Self = Self {
+        colors: true,
+        greys: false,
+    };
+
     /// `text` with each `http(s)://` and `zotero://` URL in it as a terminal hyperlink (OSC 8),
     /// shown as itself, when the look is styled; trailing punctuation stays outside the link.
     /// Text that already holds a hyperlink is returned unchanged.
@@ -1646,10 +1653,7 @@ mod tests {
         }
     }
 
-    const COLOURS: Look = Look {
-        colors: true,
-        greys: false,
-    };
+    const COLOURS: Look = Look::COLOURS;
 
     /// `url` as the OSC 8 hyperlink [`Look::linkify`] writes.
     fn linked(url: &str) -> String {
