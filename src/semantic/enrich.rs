@@ -45,8 +45,6 @@ use crate::semantic::progress::{Lane, Progress, TargetId};
 use crate::semantic::usage::{EnrichmentUsage, Kind, Prices, Reported, Tally};
 use crate::text::safe_text;
 
-pub(crate) mod legacy;
-
 const CONTEXT_SYSTEM_PROMPT: &str = "You write short retrieval annotations for passages of scientific documents. \
 Answer with at most three plain sentences: no preamble, no list, no Markdown and no LaTeX.";
 
@@ -393,7 +391,6 @@ impl Enricher {
                             output,
                             usage: EnrichmentUsage::of(&reported),
                             cut,
-                            migrated: false,
                         };
                         self.cache.put(&key, &cached).await?;
                         progress.advance(id, Lane::Enrich, 1);
@@ -566,15 +563,10 @@ pub(crate) fn fill_from_cache(
 /// The cache key of one output. Field order is the canonical JSON order (alphabetical); the
 /// optional fields are absent when unset.
 fn cache_key(target: Target, config: &TargetConfig, input: &str, image: Option<&Image<'_>>) -> String {
-    keyed(target, target.prompt_version(), config, input, image)
-}
-
-/// [`cache_key`] with an explicit prompt version, so the migration can key the old prompts.
-fn keyed(target: Target, version: &str, config: &TargetConfig, input: &str, image: Option<&Image<'_>>) -> String {
     let mut canonical = json!({
         "input": input,
         "model": config.model.cache_model(),
-        "prompt_version": version,
+        "prompt_version": target.prompt_version(),
         "target": target.as_str(),
         "window_chars": config.window_chars,
     });
@@ -1066,9 +1058,6 @@ struct Cached {
     /// Whether the answer stopped at `max_tokens`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     cut: bool,
-    /// Whether `laboro index migrate` copied it from a chunk's note to a region's.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    migrated: bool,
 }
 
 /// Disk cache of enrichment outputs, one JSON file per key.
@@ -1590,7 +1579,6 @@ pub(super) mod tests {
                 ..EnrichmentUsage::default()
             },
             cut: false,
-            migrated: false,
         };
         let mut chunks = vec![chunk("Other prose", &["text"], &["1 Intro"])];
         let sections = sections_of(&mut chunks);

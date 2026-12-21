@@ -128,7 +128,7 @@ pub(crate) struct Element {
 /// The longest [`Element::preceding`], in characters.
 pub(crate) const PRECEDING_CHARS: usize = 300;
 /// The most [`Element::mentions`] an element keeps.
-pub(crate) const MENTIONS: usize = 3;
+const MENTIONS: usize = 3;
 /// The longest of [`Element::mentions`], in characters.
 pub(crate) const MENTION_CHARS: usize = 400;
 
@@ -327,7 +327,7 @@ pub(crate) fn chunk_paper(document: &Document, config: &ChunkingConfig) -> Paper
 
 /// The chunks of `sections`, and per chunk the table or figure it is (a piece of): its section and
 /// unit.
-pub(super) fn build_chunks(
+fn build_chunks(
     sections: &[Section],
     labels: &Labels,
     config: &ChunkingConfig,
@@ -477,7 +477,7 @@ fn place(sections: &mut [Section], labels: &Labels) {
 
 /// The sentence of `paragraph` that holds the mention at `span` and the next one when both fit
 /// [`MENTION_CHARS`]; a longer sentence is cut at words around the mention.
-pub(super) fn mention_window(paragraph: &str, span: Range<usize>) -> String {
+fn mention_window(paragraph: &str, span: Range<usize>) -> String {
     let mut bounds: Vec<Range<usize>> = Vec::new();
     for sentence in sentences(paragraph) {
         let start = bounds.last().map_or(0, |last| last.end);
