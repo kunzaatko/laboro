@@ -50,6 +50,7 @@ expression: "serde_json::to_string_pretty(&report).expect(\"serializes\")"
   "qdrant": {
     "status": "ok",
     "server_version": "1.20.3",
+    "dashboard": "http://localhost:6333/dashboard",
     "indexes": {
       "main": {
         "collection": "laboro_main",

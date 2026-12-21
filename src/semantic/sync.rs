@@ -96,6 +96,35 @@ fn plan_head(action: &str, index: &str) -> String {
     format!("{action:<15} {index:<12}")
 }
 
+/// One `delete` row per removed key of `index`: the title its points carry, the key and `why`.
+fn removal_rows(
+    progress: &dyn Progress,
+    index: &str,
+    keys: &[String],
+    indexed: &BTreeMap<String, IndexedAttachment>,
+    why: impl Fn(&str) -> &'static str,
+) {
+    for key in keys {
+        progress.row(&Row {
+            change: Change::Delete,
+            head: plan_head("delete", index),
+            title: indexed.get(key).and_then(|entry| entry.title.as_deref()).map(safe_text),
+            tail: format!("[{key}] {}", why(key)),
+        });
+    }
+}
+
+/// Why an unqualified document point goes: its item is trashed or no longer qualifies.
+fn unqualified_reason(trash: &BTreeSet<String>) -> impl Fn(&str) -> &'static str + '_ {
+    move |key| {
+        if trash.contains(key) {
+            "document, in trash"
+        } else {
+            "document, no longer qualifies"
+        }
+    }
+}
+
 /// Compares an attachment's current fingerprint and parent hash with the collection.
 pub(crate) fn classify(fingerprint: &str, parent_hash: &str, indexed: Option<&IndexedAttachment>) -> Action {
     let Some(indexed) = indexed else {
@@ -1055,6 +1084,7 @@ pub(crate) async fn run(
         trashed,
         documents,
     } = classify_targets(&plan, &states, settings, selectors.all, force);
+    let trash = &plan.trashed;
     let mut summary = Summary {
         failed,
         skipped,
@@ -1113,26 +1143,18 @@ pub(crate) async fn run(
             };
             let name = &settings.indexes[position].name;
             if let Deletion::Delete(keys) = deletion {
-                for key in keys {
-                    progress.row(&Row {
-                        change: Change::Delete,
-                        head: plan_head("delete", name),
-                        title: None,
-                        tail: format!("[{key}]"),
-                    });
-                }
+                removal_rows(progress, name, keys, &states[position].attachments, |_| "not in library");
             }
             summary.deletion(deletion, "attachments", name, true, progress);
         }
         for (position, keys) in trashed.iter().enumerate() {
-            for key in keys {
-                progress.row(&Row {
-                    change: Change::Delete,
-                    head: plan_head("delete", &settings.indexes[position].name),
-                    title: None,
-                    tail: format!("[{key}] in trash"),
-                });
-            }
+            removal_rows(
+                progress,
+                &settings.indexes[position].name,
+                keys,
+                &states[position].attachments,
+                |_| "in trash",
+            );
             summary.deleted += keys.len();
         }
         for plan in &documents {
@@ -1150,7 +1172,12 @@ pub(crate) async fn run(
             });
             summary.documents += plan.write.len();
             summary.deleted += plan.unqualified.len();
+            let indexed = &states[plan.index].documents;
+            removal_rows(progress, name, &plan.unqualified, indexed, unqualified_reason(trash));
             if let Some(deletion) = &plan.deletion {
+                if let Deletion::Delete(keys) = deletion {
+                    removal_rows(progress, name, keys, indexed, |_| "document, not in library");
+                }
                 summary.deletion(deletion, "document points", name, true, progress);
             }
         }
@@ -1267,16 +1294,25 @@ pub(crate) async fn run(
         let Some(deletion) = deletion else {
             continue;
         };
+        let name = &settings.indexes[position].name;
         if let Deletion::Delete(keys) = deletion
             && !keys.is_empty()
         {
             stores[position].delete_attachments(keys).await?;
+            removal_rows(progress, name, keys, &states[position].attachments, |_| "not in library");
         }
-        summary.deletion(deletion, "attachments", &settings.indexes[position].name, false, progress);
+        summary.deletion(deletion, "attachments", name, false, progress);
     }
     for (position, keys) in trashed.iter().enumerate() {
         if !keys.is_empty() {
             stores[position].delete_attachments(keys).await?;
+            removal_rows(
+                progress,
+                &settings.indexes[position].name,
+                keys,
+                &states[position].attachments,
+                |_| "in trash",
+            );
             summary.deleted += keys.len();
         }
     }
@@ -1294,6 +1330,13 @@ pub(crate) async fn run(
                 }
                 summary.documents += written;
                 summary.deleted += plan.unqualified.len();
+                removal_rows(
+                    progress,
+                    name,
+                    &plan.unqualified,
+                    &states[plan.index].documents,
+                    unqualified_reason(trash),
+                );
             }
             Err(error) => {
                 progress.log(
@@ -1309,6 +1352,7 @@ pub(crate) async fn run(
                 && !keys.is_empty()
             {
                 stores[plan.index].delete_documents(keys).await?;
+                removal_rows(progress, name, keys, &states[plan.index].documents, |_| "document, not in library");
             }
             summary.deletion(deletion, "document points", name, false, progress);
         }
@@ -2422,6 +2466,32 @@ mod tests {
                 ..Summary::default()
             }
         );
+    }
+
+    #[test]
+    fn removals_are_listed_with_their_title_and_reason() {
+        #[derive(Default)]
+        struct Rows(std::sync::Mutex<Vec<String>>);
+        impl Progress for Rows {
+            fn row(&self, row: &Row) {
+                self.0.lock().expect("lock").push(row.to_string());
+            }
+        }
+        let rows = Rows::default();
+        let indexed = BTreeMap::from([(
+            "TRASHED1".to_owned(),
+            IndexedAttachment {
+                title: Some("A Paper".to_owned()),
+                ..indexed(&["fp"], &["h"])
+            },
+        )]);
+        let trash = BTreeSet::from(["TRASHED1".to_owned()]);
+        let keys = ["TRASHED1".to_owned(), "UNTITLED".to_owned()];
+        removal_rows(&rows, "main", &keys, &indexed, unqualified_reason(&trash));
+        let rows = rows.0.into_inner().expect("lock");
+        assert!(rows[0].ends_with("main         A Paper [TRASHED1] document, in trash"), "{rows:?}");
+        assert!(rows[1].ends_with("main         [UNTITLED] document, no longer qualifies"), "{rows:?}");
+        assert!(rows.iter().all(|row| row.starts_with('-')), "{rows:?}");
     }
 
     #[test]

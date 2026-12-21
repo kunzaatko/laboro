@@ -98,6 +98,8 @@ pub(crate) struct CacheSection {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct QdrantStatus {
     pub(crate) server_version: String,
+    /// The web UI the server serves on its REST port.
+    pub(crate) dashboard: String,
     /// By index name.
     pub(crate) indexes: BTreeMap<String, IndexCollection>,
     /// Why the sizes are unknown: the telemetry request failed.
@@ -530,8 +532,10 @@ async fn qdrant_status(
         Ok(sizes) => (sizes, None),
         Err(error) => (BTreeMap::new(), Some(safe_text(&format!("{error:#}")))),
     };
+    let rest = resolved.qdrant().rest_url;
     Ok(QdrantStatus {
         server_version,
+        dashboard: rest.join("dashboard").map_or_else(|_| rest.to_string(), String::from),
         indexes: statuses
             .into_iter()
             .map(|(name, status)| {
@@ -670,7 +674,10 @@ impl StatusReport {
         let mut out =
             format!("{}\n{}", title("laboro index status", Stream::Stdout), key_values(&rows, Stream::Stdout));
         section(&mut out, "Qdrant", &self.qdrant, |status| {
-            let mut rows = vec![("server".to_owned(), status.server_version.clone())];
+            let mut rows = vec![
+                ("server".to_owned(), status.server_version.clone()),
+                ("dashboard".to_owned(), status.dashboard.clone()),
+            ];
             for (name, index) in &status.indexes {
                 let collection = &index.status;
                 let state = if collection.exists {
@@ -1081,6 +1088,7 @@ mod tests {
             },
             qdrant: Section::Ok(QdrantStatus {
                 server_version: "1.20.3".into(),
+                dashboard: "http://localhost:6333/dashboard".into(),
                 indexes: BTreeMap::from([(
                     "main".to_owned(),
                     IndexCollection {

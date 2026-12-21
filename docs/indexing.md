@@ -171,10 +171,15 @@ keeps it whole.
 + index           main         Diffusion models for inverse problems [MNOP3456] (needs extraction)
 ~ reindex         main         Structured illumination microscopy [ABCD1234]
 = unchanged       main         Neural radiance fields for view synthesis [EFGH5678]
-- delete          main         [QRST7890]
+- delete          main         Gaussian splatting [QRST7890] in trash
 + documents       main         2 to write, 0 with stale points, 17 unchanged
-Totals (dry run): indexed=1 reindexed=1 updated-metadata=0 unchanged=1 skipped=0 documents=2 deleted=1 failed=0 refused-deletions=0
+- delete          main         Gaussian splatting [UVWX1234] document, in trash
+Totals (dry run): indexed=1 reindexed=1 updated-metadata=0 unchanged=1 skipped=0 documents=2 deleted=2 failed=0 refused-deletions=0
 ```
+
+A real run prints the same `delete` rows as it removes the points. The reason
+is `in trash`, `not in library` (`--all` only) or, for a document point,
+`no longer qualifies` (no title, or not a regular item).
 
 `extract --dry-run` marks its rows the same way: `+ needs_extraction`,
 `= cached`, `= skipped`, `! unavailable`.
@@ -507,6 +512,7 @@ embedding endpoint, writes nothing and takes no lock. It reports:
 ```text
 Qdrant
   server      1.20.3
+  dashboard   http://localhost:6333/dashboard
   index main  laboro_main 391 points, vectors 3.4 MiB, payload 988.1 KiB, layout matches config
 ```
 
