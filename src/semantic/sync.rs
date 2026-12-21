@@ -670,7 +670,8 @@ struct DocumentPlan {
     /// Items whose current point exists next to stale ones: `(key, fingerprint)`.
     stale: Vec<(String, String)>,
     unchanged: usize,
-    /// Items in scope that no longer qualify (no title, or not a regular item) but have points.
+    /// Items with points that are in Zotero's trash, or in scope and no longer qualify (no title,
+    /// or not a regular item); removed whatever the scope.
     unqualified: Vec<String>,
     /// The deletion check of an unscoped sync.
     deletion: Option<Deletion>,
@@ -699,7 +700,22 @@ pub(crate) struct Classification<'a> {
     skipped: usize,
     /// Per index: the attachment deletion check of an unscoped sync.
     deletions: Vec<Option<Deletion>>,
+    /// Per index: indexed attachments in Zotero's trash, or whose parent is; removed by every sync.
+    trashed: Vec<Vec<String>>,
     documents: Vec<DocumentPlan>,
+}
+
+/// The indexed keys in Zotero's trash (`trash`), directly or through their parent, and the indexed
+/// state without them, for the absence check.
+fn split_trashed(
+    indexed: &BTreeMap<String, IndexedAttachment>,
+    trash: &BTreeSet<String>,
+) -> (Vec<String>, BTreeMap<String, IndexedAttachment>) {
+    let (trashed, kept): (BTreeMap<_, _>, BTreeMap<_, _>) =
+        indexed.iter().map(|(k, v)| (k.clone(), v.clone())).partition(|(key, indexed)| {
+            trash.contains(key) || indexed.parent.as_ref().is_some_and(|parent| trash.contains(parent))
+        });
+    (trashed.into_keys().collect(), kept)
 }
 
 /// Whether an item gets a document point: a regular item with a title.
@@ -723,6 +739,7 @@ pub(crate) fn classify_targets<'a>(
         failed: 0,
         skipped: 0,
         deletions: Vec::new(),
+        trashed: Vec::new(),
         documents: Vec::new(),
     };
     let chunk_definitions: Vec<Vec<Value>> =
@@ -778,10 +795,11 @@ pub(crate) fn classify_targets<'a>(
     for (position, config) in settings.indexes.iter().enumerate() {
         let state = states.get(position).unwrap_or(&empty);
         let has_chunks = !chunk_definitions[position].is_empty();
+        let (trashed, kept) = split_trashed(&state.attachments, &plan.trashed);
         classification.deletions.push(
-            (all && has_chunks)
-                .then(|| plan_deletions(&selection.attachments, &state.attachments, selection.complete, force)),
+            (all && has_chunks).then(|| plan_deletions(&selection.attachments, &kept, selection.complete, force)),
         );
+        classification.trashed.push(trashed);
         let definitions = settings.document_definitions(config);
         if !definitions.is_empty() {
             classification.documents.push(plan_documents(plan, state, settings, position, definitions, all, force));
@@ -807,6 +825,8 @@ fn plan_documents(
         unqualified: Vec::new(),
         deletion: None,
     };
+    let (trashed, kept) = split_trashed(&state.documents, &plan.trashed);
+    documents.unqualified = trashed;
     let mut listed = BTreeSet::new();
     for parent in &plan.parents {
         if !documentable(&parent.data) {
@@ -842,7 +862,7 @@ fn plan_documents(
         }
     }
     // The parent listing either succeeded as a whole or failed the run.
-    documents.deletion = all.then(|| plan_deletions(&listed, &state.documents, true, force));
+    documents.deletion = all.then(|| plan_deletions(&listed, &kept, true, force));
     documents
 }
 
@@ -867,20 +887,32 @@ impl<'a> Classification<'a> {
             .flat_map(|item| item.indexes.iter().filter(|index| index.index == position).map(|index| index.action));
         let mut coverage =
             Coverage::count(actions, self.skipped, self.failed, self.deletions.get(position).and_then(Option::as_ref));
+        coverage.no_longer_in_library = with_removed(coverage.no_longer_in_library, self.trashed[position].len());
         coverage.documents = self.documents.iter().find(|plan| plan.index == position).map(|plan| {
             let up_to_date = plan.unchanged + plan.stale.len();
             DocumentCoverage {
                 items: up_to_date + plan.write.len(),
                 up_to_date,
                 to_write: plan.write.len(),
-                no_longer_in_library: match &plan.deletion {
-                    Some(Deletion::Delete(keys)) => Some(keys.len() + plan.unqualified.len()),
-                    Some(Deletion::Refused(count)) => Some(count + plan.unqualified.len()),
-                    Some(Deletion::IncompleteListing) | None => None,
-                },
+                no_longer_in_library: with_removed(
+                    match &plan.deletion {
+                        Some(Deletion::Delete(keys)) => Some(keys.len()),
+                        Some(Deletion::Refused(count)) => Some(*count),
+                        Some(Deletion::IncompleteListing) | None => None,
+                    },
+                    plan.unqualified.len(),
+                ),
             }
         });
         coverage
+    }
+}
+
+/// An absence count plus `removed` points removed whatever the scope: known once either is.
+fn with_removed(absent: Option<usize>, removed: usize) -> Option<usize> {
+    match (absent, removed) {
+        (absent, 0) => absent,
+        (absent, removed) => Some(absent.unwrap_or(0) + removed),
     }
 }
 
@@ -1020,6 +1052,7 @@ pub(crate) async fn run(
         failed,
         skipped,
         deletions,
+        trashed,
         documents,
     } = classify_targets(&plan, &states, settings, selectors.all, force);
     let mut summary = Summary {
@@ -1090,6 +1123,17 @@ pub(crate) async fn run(
                 }
             }
             summary.deletion(deletion, "attachments", name, true, progress);
+        }
+        for (position, keys) in trashed.iter().enumerate() {
+            for key in keys {
+                progress.row(&Row {
+                    change: Change::Delete,
+                    head: plan_head("delete", &settings.indexes[position].name),
+                    title: None,
+                    tail: format!("[{key}] in trash"),
+                });
+            }
+            summary.deleted += keys.len();
         }
         for plan in &documents {
             let name = &settings.indexes[plan.index].name;
@@ -1229,6 +1273,12 @@ pub(crate) async fn run(
             stores[position].delete_attachments(keys).await?;
         }
         summary.deletion(deletion, "attachments", &settings.indexes[position].name, false, progress);
+    }
+    for (position, keys) in trashed.iter().enumerate() {
+        if !keys.is_empty() {
+            stores[position].delete_attachments(keys).await?;
+            summary.deleted += keys.len();
+        }
     }
     for plan in &documents {
         let name = &settings.indexes[plan.index].name;
@@ -2158,6 +2208,7 @@ mod tests {
             fingerprints: fingerprints.iter().map(|value| (*value).to_owned()).collect(),
             parent_hashes: hashes.iter().map(|value| (*value).to_owned()).collect(),
             title: None,
+            parent: None,
         }
     }
 
@@ -2707,6 +2758,37 @@ mod tests {
             assert!(enrichment.is_none());
             let spent = composer.spent.into_inner().expect("lock");
             (results.into_iter().map(|(_, points)| points).collect(), spent)
+        }
+
+        #[test]
+        fn trashed_items_and_their_children_are_removed_by_a_scoped_sync() {
+            let server = MockServer::start();
+            let fixture = Fixture::new(&server);
+            let child = |parent: &str| IndexedAttachment {
+                parent: Some(parent.to_owned()),
+                ..indexed(&["fp"], &["h"])
+            };
+            let state = IndexedState {
+                attachments: BTreeMap::from([
+                    ("TRASHED1".to_owned(), child("PARENT01")),
+                    ("CHILD001".to_owned(), child("TRASHED2")),
+                    ("KEPT0001".to_owned(), child("PARENT01")),
+                ]),
+                documents: BTreeMap::new(),
+            };
+            let plan = ExtractPlan {
+                rows: Vec::new(),
+                parents: Vec::new(),
+                trashed: BTreeSet::from(["TRASHED1".to_owned(), "TRASHED2".to_owned()]),
+            };
+            let classification = classify_targets(&plan, &[state.clone(), state], &fixture.settings(), false, false);
+            assert_eq!(
+                classification.trashed[0],
+                ["CHILD001", "TRASHED1"],
+                "the attachment, and the child of a trashed parent"
+            );
+            assert!(classification.deletions[0].is_none(), "a scoped sync deletes nothing else");
+            assert_eq!(classification.coverage(0).no_longer_in_library, Some(2));
         }
 
         #[tokio::test]

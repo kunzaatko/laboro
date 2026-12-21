@@ -299,6 +299,8 @@ pub(crate) struct IndexedAttachment {
     pub(crate) parent_hashes: BTreeSet<String>,
     /// The parent item's title on one of its points, when present.
     pub(crate) title: Option<String>,
+    /// The parent item's key on one of its points, when present.
+    pub(crate) parent: Option<String>,
 }
 
 /// Everything a collection holds, read back by scrolling it.
@@ -597,6 +599,10 @@ impl QdrantStore {
                 if entry.title.is_none() {
                     entry.title =
                         payload.pointer("/zotero/parent_item/title").and_then(Value::as_str).map(str::to_owned);
+                }
+                if entry.parent.is_none() {
+                    entry.parent =
+                        payload.pointer("/zotero/parent_item/key").and_then(Value::as_str).map(str::to_owned);
                 }
             }
             match page.next_page_offset {

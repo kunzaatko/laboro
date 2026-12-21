@@ -1046,6 +1046,11 @@ impl ZoteroDriver {
         local_first!(self, service => service.resolve_all_parent_items().await)
     }
 
+    /// Keys of the items in Zotero's trash, including the children of trashed parents.
+    pub(crate) async fn trashed_keys(&self) -> Result<std::collections::BTreeSet<String>, IndexingSourceError> {
+        local_first!(self, service => service.trashed_keys().await)
+    }
+
     /// Reads the metadata of every attachment child without resolving or downloading its bytes.
     pub(crate) async fn attachment_metadata(
         &self,

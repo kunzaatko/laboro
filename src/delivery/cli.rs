@@ -254,7 +254,7 @@ pub(crate) struct ConfigPathArgs {
 pub(crate) enum IndexCommand {
     /// Extract PDFs through MinerU into the cache.
     Extract(IndexSelectors),
-    /// Index the selection; with `--all`, also remove what left the library.
+    /// Index the selection and remove what is in the trash; with `--all`, also what left the library.
     Sync(SyncArgs),
     /// Re-index the selection, recreating collections whose layout changed.
     Rebuild(SyncArgs),
@@ -2065,6 +2065,7 @@ mod delivery_contract_tests {
                 failed,
             ],
             parents: Vec::new(),
+            trashed: Default::default(),
         };
         let json = plan_json(&plan);
         assert_eq!(
