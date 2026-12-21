@@ -2813,6 +2813,20 @@ mod tests {
             assert_eq!(library.calls(), 0);
         }
 
+        /// The local API answers `/collections/<key>/tags` with 404, so a collection's tags come
+        /// from `/collections/<key>/items/tags`, unscoped too.
+        #[tokio::test]
+        async fn an_unscoped_collection_lists_the_tags_of_its_items() {
+            let mock = httpmock::MockServer::start();
+            let server = web_only_server(&mock).await;
+            let items = get(&mock, "/collections/ELSE2222/items/tags", json!([{"tag": "optics"}]));
+            let params: ListTagsParams =
+                serde_json::from_value(json!({"filters": {"collection_key": "ELSE2222"}})).expect("params");
+            let tags = structured_json(&server.zotero_list_tags(Parameters(params)).await.expect("tags"));
+            assert_eq!(tags["tags"], json!([{"tag": "optics"}]));
+            items.assert();
+        }
+
         #[tokio::test]
         async fn semantic_hits_are_checked_against_current_membership() {
             let mock = httpmock::MockServer::start();

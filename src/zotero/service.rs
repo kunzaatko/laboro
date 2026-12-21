@@ -650,34 +650,16 @@ where
     ///
     /// Used by the `zotero_list_tags` MCP tool. Supports prefix filtering
     /// (via the `q` parameter), collection-scoped tags (via the
-    /// `/collections/<key>/tags` endpoint), and offset-based pagination.
+    /// `/collections/<key>/items/tags` endpoint), and offset-based pagination.
     pub(crate) async fn list_tags_paged(
         &self,
         params: &TagListParams<'_>,
     ) -> Result<VersionedResponse<Vec<types::Tag>>, ReadError> {
         let (page_limit, start) = (page_size(params.limit), params.offset);
 
-        // The collection-scoped endpoint takes no `q`: the handler rejects a prefix with a collection.
-        if let Some(ck) = params.collection_key {
-            let ck = key::<types::ListCollectionTagsCollectionKey>(ck)?;
-            let rv = self
-                .call(RequestClass::get(), |r| {
-                    let ck = ck.clone();
-                    async move {
-                        r.sdk
-                            .list_collection_tags()
-                            .library_type(r.lt)
-                            .library_id(r.id)
-                            .collection_key(ck)
-                            .limit(page_limit)
-                            .start(start)
-                            .zotero_api_version(3)
-                            .send()
-                            .await
-                    }
-                })
-                .await?;
-            return Ok(Self::versioned(rv));
+        // The collection endpoint takes no `q`: the handler rejects a prefix with a collection.
+        if let Some(collection_key) = params.collection_key {
+            return self.list_collection_item_tags(collection_key, params.limit, start).await;
         }
 
         // Default: use the /tags endpoint.
