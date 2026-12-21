@@ -8,6 +8,7 @@
 pub(crate) mod models;
 pub(crate) mod reading;
 pub(crate) mod resources;
+mod scope;
 pub(crate) mod server;
 pub(crate) mod summary;
 pub(crate) mod tools;

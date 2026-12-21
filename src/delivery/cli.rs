@@ -99,8 +99,28 @@ pub(crate) struct McpArgs {
     /// Loopback address for HTTP, e.g. `127.0.0.1:23120`; overrides `[mcp].bind`.
     #[arg(long, value_name = "ADDR")]
     pub(crate) bind: Option<std::net::SocketAddr>,
+    /// Limit the server to this collection (key or unique name) and its subcollections;
+    /// repeatable. Default: `LABORO_MCP_SCOPE` (comma-separated).
+    #[arg(long, value_name = "COLLECTION")]
+    pub(crate) scope: Vec<String>,
     #[command(flatten)]
     pub(crate) write_backend: WriteBackendArg,
+}
+
+/// The variable naming the collections `laboro mcp` is limited to, comma-separated.
+const SCOPE_ENV: &str = "LABORO_MCP_SCOPE";
+
+/// The collections of `--scope`, else of [`SCOPE_ENV`]'s value `env`.
+fn mcp_scope(flags: Vec<String>, env: Option<String>) -> Vec<String> {
+    if !flags.is_empty() {
+        return flags;
+    }
+    env.iter()
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The `--write-backend` flag of the writing commands. Only the user chooses where writes go; no
@@ -543,7 +563,8 @@ fn print_header(
 async fn run_mcp(source: ConfigSource, args: McpArgs) -> anyhow::Result<std::process::ExitCode> {
     let resolved = load_config(source)?;
     let transport = resolved.mcp().with_overrides(args.transport, args.bind)?;
-    mcp::serve(resolved, args.write_backend.write_backend, transport).await?;
+    let scope = mcp_scope(args.scope, std::env::var(SCOPE_ENV).ok());
+    mcp::serve(resolved, args.write_backend.write_backend, transport, &scope).await?;
     Ok(std::process::ExitCode::SUCCESS)
 }
 
@@ -738,7 +759,7 @@ async fn record_usage(log: Option<UsageLog>, spent: &Ledger, command: &str) {
 async fn run_index_search(source: ConfigSource, args: SearchArgs) -> anyhow::Result<std::process::ExitCode> {
     let filters = SemanticFilters {
         filter: args.filter,
-        include_bibliography: false,
+        ..SemanticFilters::default()
     };
     let file = config_file(&source);
     let resolved = load_config(source)?;
@@ -1454,6 +1475,7 @@ async fn run_item_add(source: ConfigSource, args: ItemAddArgs) -> anyhow::Result
         collections: lines(&args.collections),
         tags: args.tags,
         refresh: args.refresh,
+        scope: None,
     };
     let report = operation::lookup(&context.zotero, &context.translator, &context.catalog, &request, &|phase| {
         context.progress(phase)
@@ -1556,6 +1578,7 @@ async fn run_item_enrich(source: ConfigSource, args: ItemEnrichArgs) -> anyhow::
         all: selectors.all,
         apply: args.apply,
         refresh: args.refresh,
+        scope: None,
     };
     let context = ItemContext::new(source, args.json, &args.write_backend).await?;
     // The reviewed items' lines are printed as they are written; the rest with the report.
@@ -1993,6 +2016,17 @@ mod delivery_contract_tests {
             panic!("zotero authorize");
         };
         assert!(args.forget);
+    }
+
+    /// `mcp --scope` is repeatable and wins over `LABORO_MCP_SCOPE`, which is comma-separated.
+    #[test]
+    fn mcp_scope_comes_from_the_flags_else_the_variable() {
+        let Command::Mcp(args) = parse(&["mcp", "--scope", "Thesis", "--scope", "AB12CD34"]) else {
+            panic!("mcp");
+        };
+        assert_eq!(mcp_scope(args.scope, Some("Other".into())), ["Thesis", "AB12CD34"]);
+        assert_eq!(mcp_scope(Vec::new(), Some(" Thesis, Chapter 2 ,,".into())), ["Thesis", "Chapter 2"]);
+        assert!(mcp_scope(Vec::new(), None).is_empty());
     }
 
     /// `mcp --transport` and `--bind`; the bind address must be a socket address.

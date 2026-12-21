@@ -85,6 +85,51 @@ pub(crate) enum IndexingSourceError {
     },
 }
 
+/// The key of the collection `name` names: a collection key, else the exact name of exactly one
+/// collection. A key wins, so the `collections` keys of `item list --json` can be passed back.
+pub(crate) fn collection_key<'a>(
+    collections: &'a [types::Collection],
+    name: &str,
+) -> Result<&'a str, IndexingSourceError> {
+    if let Some(collection) = collections.iter().find(|item| item.key == name) {
+        return Ok(&collection.key);
+    }
+    let mut matches: Vec<&str> =
+        collections.iter().filter(|item| item.data.name == name).map(|item| item.key.as_str()).collect();
+    matches.sort_unstable();
+    match matches.as_slice() {
+        [] => Err(IndexingSourceError::CollectionNotFound(name.to_owned())),
+        [key] => Ok(key),
+        _ => Err(IndexingSourceError::AmbiguousCollection {
+            name: name.to_owned(),
+            candidates: matches.into_iter().map(str::to_owned).collect(),
+        }),
+    }
+}
+
+/// The listed collections of the subtrees below `roots`, breadth-first, each once (overlapping
+/// roots and malformed parent cycles are visited once).
+pub(crate) fn subtree(collections: &[types::Collection], roots: &[String]) -> Vec<String> {
+    let mut subcollections: HashMap<&str, Vec<&str>> = HashMap::new();
+    for collection in collections {
+        if let Some(types::CollectionDataParentCollection::String(parent)) = &collection.data.parent_collection {
+            subcollections.entry(parent.as_str()).or_default().push(collection.key.as_str());
+        }
+    }
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut queue: VecDeque<String> = roots.iter().filter(|key| visited.insert((*key).clone())).cloned().collect();
+    let mut order = Vec::new();
+    while let Some(key) = queue.pop_front() {
+        for child in subcollections.get(key.as_str()).into_iter().flatten() {
+            if visited.insert((*child).to_owned()) {
+                queue.push_back((*child).to_owned());
+            }
+        }
+        order.push(key);
+    }
+    order
+}
+
 /// The items an ambiguous selector matched, shown one `; `-separated disambiguator each.
 #[derive(Debug)]
 pub(crate) struct Candidates(pub(crate) Vec<TitleDisambiguator>);
@@ -165,25 +210,8 @@ where
         name: &str,
     ) -> Result<Vec<ResolvedParentItem>, IndexingSourceError> {
         let collections = self.list_all_collections(false).await?;
-        // A collection key wins over a name, so the `collections` keys of `item list --json`
-        // can be passed back.
-        if let Some(collection) = collections.iter().find(|item| item.key == name) {
-            let root = collection.key.clone();
-            return self.collection_parents_in(&collections, std::slice::from_ref(&root)).await;
-        }
-        let mut matches: Vec<_> = collections.iter().filter(|item| item.data.name == name).collect();
-        matches.sort_by(|left, right| left.key.cmp(&right.key));
-        match matches.as_slice() {
-            [] => Err(IndexingSourceError::CollectionNotFound(name.to_owned())),
-            [collection] => {
-                let root = collection.key.clone();
-                self.collection_parents_in(&collections, std::slice::from_ref(&root)).await
-            }
-            _ => Err(IndexingSourceError::AmbiguousCollection {
-                name: name.to_owned(),
-                candidates: matches.into_iter().map(|collection| collection.key.clone()).collect(),
-            }),
-        }
+        let root = collection_key(&collections, name)?.to_owned();
+        self.collection_parents_in(&collections, std::slice::from_ref(&root)).await
     }
 
     /// Enumerates all top-level parent items through ordinary pagination.
@@ -677,33 +705,12 @@ where
         collections: &[types::Collection],
         roots: &[String],
     ) -> Result<Vec<ResolvedParentItem>, IndexingSourceError> {
-        let mut subcollections: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::new();
-        for collection in collections {
-            if let Some(types::CollectionDataParentCollection::String(parent)) = &collection.data.parent_collection {
-                subcollections.entry(parent.as_str()).or_default().push(collection.key.as_str());
-            }
-        }
-        // 1. Traverse the collection tree breadth-first from every selected root; the visited
-        //    set prevents repeated traversal when overlapping roots or malformed cycles expose
-        //    a key repeatedly.
-        let mut visited: HashSet<String> = HashSet::new();
-        let mut queue: VecDeque<String> = VecDeque::new();
-        for key in roots {
-            if visited.insert(key.clone()) {
-                queue.push_back(key.clone());
-            }
-        }
-        // 2. Collect the members of every reached collection, deduplicated in stable order,
-        //    and the child attachments the listings returned with them.
+        // 1. Collect the members of every collection of the subtrees, deduplicated in stable
+        //    order, and the child attachments the listings returned with them.
         let mut members: Vec<types::Item> = Vec::new();
         let mut seen_members: HashSet<String> = HashSet::new();
         let mut children: ChildListing = HashMap::new();
-        while let Some(collection_key) = queue.pop_front() {
-            for child in subcollections.get(collection_key.as_str()).into_iter().flatten() {
-                if visited.insert((*child).to_owned()) {
-                    queue.push_back((*child).to_owned());
-                }
-            }
+        for collection_key in subtree(collections, roots) {
             let (listed_members, listed_children) = split_listing(self.collection_items(&collection_key).await?);
             for item in listed_members {
                 if seen_members.insert(item.key.clone()) {
@@ -720,7 +727,7 @@ where
             }
         }
 
-        // 3. Child attachments whose parent no listing returned stand for that parent
+        // 2. Child attachments whose parent no listing returned stand for that parent
         //    (attachment-first), read in one batch.
         let mut orphans: Vec<types::Item> = Vec::new();
         for (parent, attachments) in &mut children {
@@ -730,7 +737,7 @@ where
         }
         orphans.sort_by(|left, right| left.key.cmp(&right.key));
 
-        // 4. Curate every reached parent once, with its listed attachments.
+        // 3. Curate every reached parent once, with its listed attachments.
         let mut resolved = Vec::with_capacity(members.len() + orphans.len());
         for item in members {
             let attachments = children.remove(&item.key).unwrap_or_default();
@@ -804,7 +811,10 @@ where
 
     /// Reads items by key with `itemKey`, at most [`ITEM_KEY_BATCH`] per request. Keys the
     /// library does not hold are absent from the result.
-    async fn items_by_key(&self, keys: &[String]) -> Result<HashMap<String, types::Item>, IndexingSourceError> {
+    pub(crate) async fn items_by_key(
+        &self,
+        keys: &[String],
+    ) -> Result<HashMap<String, types::Item>, IndexingSourceError> {
         let lt = types::LibraryType::from(self.library_type);
         let limit = self.listing_limit();
         let wanted: HashSet<&str> = keys.iter().map(String::as_str).collect();

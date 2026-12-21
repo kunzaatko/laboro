@@ -650,34 +650,16 @@ where
     ///
     /// Used by the `zotero_list_tags` MCP tool. Supports prefix filtering
     /// (via the `q` parameter), collection-scoped tags (via the
-    /// `/collections/<key>/tags` endpoint), and offset-based pagination.
+    /// `/collections/<key>/items/tags` endpoint), and offset-based pagination.
     pub(crate) async fn list_tags_paged(
         &self,
         params: &TagListParams<'_>,
     ) -> Result<VersionedResponse<Vec<types::Tag>>, ReadError> {
         let (page_limit, start) = (page_size(params.limit), params.offset);
 
-        // The collection-scoped endpoint takes no `q`: the handler rejects a prefix with a collection.
-        if let Some(ck) = params.collection_key {
-            let ck = key::<types::ListCollectionTagsCollectionKey>(ck)?;
-            let rv = self
-                .call(RequestClass::get(), |r| {
-                    let ck = ck.clone();
-                    async move {
-                        r.sdk
-                            .list_collection_tags()
-                            .library_type(r.lt)
-                            .library_id(r.id)
-                            .collection_key(ck)
-                            .limit(page_limit)
-                            .start(start)
-                            .zotero_api_version(3)
-                            .send()
-                            .await
-                    }
-                })
-                .await?;
-            return Ok(Self::versioned(rv));
+        // The collection endpoint takes no `q`: the handler rejects a prefix with a collection.
+        if let Some(collection_key) = params.collection_key {
+            return self.list_collection_item_tags(collection_key, params.limit, start).await;
         }
 
         // Default: use the /tags endpoint.
@@ -696,6 +678,35 @@ where
                     builder = builder.q(prefix);
                 }
                 builder.send().await
+            })
+            .await?;
+        Ok(Self::versioned(rv))
+    }
+
+    /// The tags of the items in one collection (`/collections/<key>/items/tags`, which the local
+    /// API serves too), one page.
+    pub(crate) async fn list_collection_item_tags(
+        &self,
+        collection_key: &str,
+        limit: Option<usize>,
+        start: u64,
+    ) -> Result<VersionedResponse<Vec<types::Tag>>, ReadError> {
+        let (ck, page_limit) = (key::<types::ListCollectionItemTagsCollectionKey>(collection_key)?, page_size(limit));
+        let rv = self
+            .call(RequestClass::get(), |r| {
+                let ck = ck.clone();
+                async move {
+                    r.sdk
+                        .list_collection_item_tags()
+                        .library_type(r.lt)
+                        .library_id(r.id)
+                        .collection_key(ck)
+                        .limit(page_limit)
+                        .start(start)
+                        .zotero_api_version(3)
+                        .send()
+                        .await
+                }
             })
             .await?;
         Ok(Self::versioned(rv))

@@ -441,13 +441,17 @@ impl<'a> SelectedReadService<'a> {
         &self,
         include_trashed: bool,
     ) -> Result<Vec<crate::zotero::contracts::Collection>, ReadError> {
-        let collections =
-            on_read!(self, svc => svc.list_all_collections(include_trashed).await).map_err(|error| match error {
-                IndexingSourceError::Read(error) => error,
-                IndexingSourceError::Api(error) => ReadError(error),
-                other => ReadError(crate::zotero::transport::ZoteroApiError::Config(other.to_string())),
-            })?;
+        let collections = on_read!(self, svc => svc.list_all_collections(include_trashed).await).map_err(read_error)?;
         Ok(collections.into_iter().map(Into::into).collect())
+    }
+
+    /// The items of `keys` the library holds (not trashed), read in batches with `itemKey`.
+    pub(crate) async fn items_by_key(
+        &self,
+        keys: &[String],
+    ) -> Result<std::collections::HashMap<String, crate::zotero::contracts::Item>, ReadError> {
+        let items = on_read!(self, svc => svc.items_by_key(keys).await).map_err(read_error)?;
+        Ok(items.into_iter().map(|(key, item)| (key, item.into())).collect())
     }
 
     pub(crate) async fn list_tags_paged(
@@ -458,11 +462,31 @@ impl<'a> SelectedReadService<'a> {
         Ok(resp.map(|tags| tags.into_iter().map(Into::into).collect()))
     }
 
+    /// One page of the tags of the items in a collection.
+    pub(crate) async fn collection_item_tags(
+        &self,
+        collection_key: &str,
+        limit: Option<usize>,
+        start: u64,
+    ) -> Result<VersionedResponse<Vec<crate::zotero::contracts::Tag>>, ReadError> {
+        let resp = on_read!(self, svc => svc.list_collection_item_tags(collection_key, limit, start).await)?;
+        Ok(resp.map(|tags| tags.into_iter().map(Into::into).collect()))
+    }
+
     pub(crate) async fn get_item_fulltext(
         &self,
         item_key: &str,
     ) -> Result<VersionedResponse<crate::zotero::contracts::FulltextContent>, ReadError> {
         Ok(on_read!(self, svc => svc.get_item_fulltext(item_key).await)?.map(Into::into))
+    }
+}
+
+/// A listing failure as a read error.
+fn read_error(error: IndexingSourceError) -> ReadError {
+    match error {
+        IndexingSourceError::Read(error) => error,
+        IndexingSourceError::Api(error) => ReadError(error),
+        other => ReadError(crate::zotero::transport::ZoteroApiError::Config(other.to_string())),
     }
 }
 

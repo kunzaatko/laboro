@@ -37,6 +37,7 @@ pub(crate) mod indexing_source;
 pub(crate) mod item_schema;
 pub(crate) mod listing;
 pub(crate) mod local_write;
+pub(crate) mod scope;
 pub(crate) mod service;
 pub(crate) mod translation;
 pub(crate) mod transport;

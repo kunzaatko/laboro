@@ -67,6 +67,8 @@ Any client that takes the common JSON configuration works the same way:
 - Add `"--write-backend", "web"` (or `"local"`) after `"mcp"` in `args` to fix
   where this server writes, for the whole session; see
   [Where writes go](#where-writes-go).
+- Add `"--scope", "Thesis"` after `"mcp"` to limit the server to a collection;
+  see [Limiting to collections](#limiting-to-collections).
 - The `env` block passes environment variables, such as the API key variables
   named in the configuration or
   [`LABORO_CONFIG_DIR`](configuration.md#environment-variables) to select a
@@ -125,6 +127,24 @@ variables named in the configuration before `laboro mcp`. `--config` and
     still call the tools, writes included, while the server runs. Browser
     pages from other sites cannot: requests whose `Origin` is not `localhost`,
     `127.0.0.1` or `[::1]` are refused with 403.
+
+## Limiting to collections
+
+`--scope` limits the server to a collection and its subcollections, by key or
+unique name; repeat it for more. Without the flag, `LABORO_MCP_SCOPE` takes a
+comma-separated list. An unknown or ambiguous name stops the start.
+
+```bash
+laboro mcp --scope Thesis --scope "Reading group"
+```
+
+Every tool and resource then sees only the items in those collections (child
+items with their parent): others answer as not found, and collections are
+listed from the scoped ones down. New items and collections go into the first
+scoped collection unless the call names others in scope; a write never removes
+an item's last scoped collection or moves the scoped collections. Semantic
+search also drops items that left the scope since the last `laboro index sync`;
+items added since then are found after it. The CLI commands are not limited.
 
 ## Tools
 

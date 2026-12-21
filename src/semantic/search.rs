@@ -24,6 +24,7 @@ use crate::semantic::usage::{Key, Kind, Ledger, Tally};
 
 pub(crate) const ITEM_KEY: &str = crate::semantic::qdrant::ITEM_KEY;
 pub(crate) const BIBLIOGRAPHY: &str = "chunk.bibliography";
+const COLLECTIONS: &str = "zotero.parent_item.collections";
 
 /// The most points of one chunk a grouped search keeps: the chunk and the elements that matched.
 pub(crate) const GROUP_SIZE: u64 = 3;
@@ -33,17 +34,25 @@ const MATCHED: &str = "matched";
 /// The most values a facet lists.
 pub(crate) const FACET_LIMIT: u64 = 1000;
 
-/// What restricts a search: the caller's checked filter and the bibliography exclusion.
+/// What restricts a search: the caller's checked filter, the bibliography exclusion and the
+/// server's collection scope.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct SemanticFilters {
     /// The caller's filter, validated against the filter-field table.
     pub(crate) filter: Option<CheckedFilter>,
     /// Bibliography chunks (reference lists) are excluded unless this is set.
     pub(crate) include_bibliography: bool,
+    /// Only points whose parent item is in one of these collections (`laboro mcp --scope`).
+    pub(crate) collections: Option<Vec<String>>,
 }
 
-/// The caller's filter as one `must` condition, plus `must_not bibliography == true` unless
-/// bibliography chunks are included; `None` when nothing is constrained.
+/// The condition a collection scope adds: the parent item is in one of `collections`.
+pub(crate) fn scope_condition(collections: &[String]) -> Condition {
+    Condition::matches(COLLECTIONS, collections.to_vec())
+}
+
+/// The caller's filter and the collection scope as `must` conditions, plus `must_not bibliography
+/// == true` unless bibliography chunks are included; `None` when nothing is constrained.
 pub(crate) fn build_filter(filters: &SemanticFilters) -> Option<Filter> {
     let must: Vec<Condition> = filters
         .filter
@@ -52,6 +61,7 @@ pub(crate) fn build_filter(filters: &SemanticFilters) -> Option<Filter> {
         .filter(|filter| **filter != Filter::default())
         .map(|filter| Condition::from(filter.clone()))
         .into_iter()
+        .chain(filters.collections.as_deref().map(scope_condition))
         .collect();
     let must_not = if filters.include_bibliography {
         Vec::new()
@@ -721,8 +731,13 @@ impl Searcher {
 
     /// The values of filter field `name` in the index of `profile` (default `[retrieval].default`)
     /// with their counts: over document points when the index has them and the field is on them,
-    /// otherwise over chunks.
-    pub(crate) async fn facets(&self, name: &str, profile: Option<&str>) -> Result<Facets, SearchError> {
+    /// otherwise over chunks; with `collections`, only of items in one of them.
+    pub(crate) async fn facets(
+        &self,
+        name: &str,
+        profile: Option<&str>,
+        collections: Option<&[String]>,
+    ) -> Result<Facets, SearchError> {
         let field =
             filter::field(name).filter(|field| field.kind.is_facetable()).ok_or_else(|| SearchError::NotFacetable {
                 field: name.to_owned(),
@@ -752,7 +767,8 @@ impl Searcher {
             (Level::Chunk, "counts are passages (chunk points): the index has no document points".to_owned())
         };
         let key = field.paths.first().copied().unwrap_or_default();
-        let mut found = store.facet(key, Filter::must([level_condition(counted)]), FACET_LIMIT + 1).await?;
+        let conditions = std::iter::once(level_condition(counted)).chain(collections.map(scope_condition));
+        let mut found = store.facet(key, Filter::must(conditions), FACET_LIMIT + 1).await?;
         let truncated = found.len() as u64 > FACET_LIMIT;
         found.truncate(FACET_LIMIT as usize);
         Ok(Facets {
@@ -895,7 +911,7 @@ mod tests {
         .expect("valid");
         let filters = SemanticFilters {
             filter: Some(checked.clone()),
-            include_bibliography: false,
+            ..Default::default()
         };
         let expected = Filter {
             must: vec![Condition::from(checked.filter().clone())],
@@ -907,8 +923,29 @@ mod tests {
         let included = SemanticFilters {
             filter: Some(empty),
             include_bibliography: true,
+            collections: None,
         };
         assert_eq!(build_filter(&included), None, "an empty filter constrains nothing");
+    }
+
+    #[test]
+    fn a_scope_is_a_collections_condition_beside_the_callers_filter() {
+        let checked =
+            crate::semantic::filter::check(&json!({"must": [{"key": "year", "range": {"gte": 2020}}]})).expect("valid");
+        let scope = vec!["COLL0001".to_owned(), "COLL0002".to_owned()];
+        let filters = SemanticFilters {
+            filter: Some(checked.clone()),
+            include_bibliography: true,
+            collections: Some(scope.clone()),
+        };
+        let expected = Filter {
+            must: vec![
+                Condition::from(checked.filter().clone()),
+                Condition::matches("zotero.parent_item.collections", scope),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(build_filter(&filters), Some(expected));
     }
 
     #[test]
