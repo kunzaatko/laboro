@@ -1536,9 +1536,13 @@ where
             title: Some(attachment_title.to_owned()),
             ..Default::default()
         };
-        let create_result = self.create_attachment(attachment_item, library_version).await?;
-        self.upload_new_file(&create_result.item_key, filename, &file_data).await?;
-        Ok(create_result)
+        let created = self.create_attachment(attachment_item, library_version).await?;
+        let registered = self.upload_new_file(&created.item_key, filename, &file_data).await?;
+        // The registration changes the attachment again; its version is the one to write with next.
+        Ok(WriteResult {
+            new_version: registered.unwrap_or(created.new_version),
+            ..created
+        })
     }
 
     /// Creates an attachment item. Zotero applies the fields of a created item in the order of its
@@ -1574,13 +1578,14 @@ where
     /// Uploads the file of a new (fileless) stored attachment: upload authorization with
     /// `If-None-Match: *`, the upload itself unless the server already has the file, and its
     /// registration (steps 2-4 of [`Self::attach_file`]). The local API answers with an upload URL
-    /// on itself, the web API with one on its storage service.
+    /// on itself, the web API with one on its storage service. Returns the version after the
+    /// registration, `None` when the server had the file already and nothing changed.
     pub(crate) async fn upload_new_file(
         &self,
         attachment_key: &str,
         filename: &str,
         file_data: &[u8],
-    ) -> Result<(), WriteError> {
+    ) -> Result<Option<i64>, WriteError> {
         let md5_hash = compute_md5_hex(file_data);
         let filesize = file_data.len() as i64;
         let mtime = current_mtime_millis();
@@ -1590,7 +1595,7 @@ where
 
         // If the file already exists (exists=1), skip upload.
         if auth_response.exists.map(|e| *e == 1).unwrap_or(false) {
-            return Ok(());
+            return Ok(None);
         }
 
         // Step 3: Upload file to the returned URL.
@@ -1610,8 +1615,7 @@ where
             status: 200,
             message: "Upload authorization response missing uploadKey".into(),
         })?;
-        self.register_upload(attachment_key, &upload_key).await?;
-        Ok(())
+        self.register_upload(attachment_key, &upload_key).await
     }
 
     /// Replaces the file content of an existing attachment.

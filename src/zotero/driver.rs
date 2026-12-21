@@ -599,13 +599,13 @@ impl<'a> SelectedWriteService<'a> {
         on_target!(self, service => service.get_item(item_key).await)
     }
 
-    /// Uploads the file of a new (fileless) stored attachment.
+    /// Uploads the file of a new (fileless) stored attachment; returns the version after it.
     pub(crate) async fn upload_new_file(
         &self,
         attachment_key: &str,
         filename: &str,
         file_data: &[u8],
-    ) -> Result<(), WriteError> {
+    ) -> Result<Option<i64>, WriteError> {
         on_target!(self, service => service.upload_new_file(attachment_key, filename, file_data).await)
     }
 }
