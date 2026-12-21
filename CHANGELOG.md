@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.21.2](https://github.com/kunzaatko/laboro/compare/v0.21.1...v0.21.2) - 2026-12-21
+
+### Features
+- *(sync)* Defer re-indexing that needs model requests until --update by [@kunzaatko](https://github.com/kunzaatko)
+
+### Bug Fixes
+- *(status)* Report image tokens and cost-only usage by [@kunzaatko](https://github.com/kunzaatko)
+
+### Refactoring
+- [**breaking**] Remove index migrate by [@kunzaatko](https://github.com/kunzaatko)
+
+### Specifications
+- Archive deferred-updates, remove-migrate and image-token-reporting by [@kunzaatko](https://github.com/kunzaatko)
+- Propose deferred-updates by [@kunzaatko](https://github.com/kunzaatko)
+
 ## [0.21.1](https://github.com/kunzaatko/laboro/compare/v0.21.0...v0.21.1) - 2026-12-21
 
 ### Features
