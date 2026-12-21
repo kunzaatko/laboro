@@ -37,8 +37,8 @@ COMPLETE=fish laboro | source                               # ~/.config/fish/con
 collection paths, or after an opening `"` titles and collection names, from
 `<cache_dir>/library/`, as does `--tag`. That map is updated by every
 command or MCP tool that lists the library, and is empty until the first one
-(e.g. `laboro item list --all`). `--index` and `--profile` complete names from
-the configuration given by `--config`, or the default one.
+(e.g. `laboro item list --all`). `--index` and `--profile` complete names, profiles
+with their descriptions, from the configuration given by `--config`, or the default one.
 
 <!-- Generated from src/delivery/cli.rs: UPDATE_CLI_DOCS=1 cargo nextest run cli_reference -->
 
