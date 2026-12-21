@@ -88,6 +88,7 @@ Usage: laboro index [OPTIONS] <COMMAND>
 | `eval` | Measure retrieval quality on a query file |
 | `search` | Search with a retrieval profile |
 | `status` | Report configuration, services, coverage and caches |
+| `migrate` | Carry cached enrichment answers to the 0.21 chunking (one-time; no model calls) |
 
 ### `laboro index extract`
 
@@ -189,6 +190,22 @@ Usage: laboro index status [OPTIONS]
 | `--all` | The whole library |
 | `--index <NAME>...` | Only these indexes (default: all) |
 | `--tag` | Write the state tags to Zotero (needs `[tags].states`) |
+| `--json` | Print JSON |
+
+### `laboro index migrate`
+
+Carry cached enrichment answers to the 0.21 chunking (one-time; no model calls)
+
+```text
+Usage: laboro index migrate [OPTIONS] <--collection <NAME_OR_KEY>...|--item <TITLE_OR_KEY>...|--all>
+```
+
+| Argument | Description |
+| --- | --- |
+| `--collection <NAME_OR_KEY>...` | Collections, with subcollections, by name or key |
+| `--item <TITLE_OR_KEY>...` | Items by key, citation key or exact title |
+| `--all` | The whole library |
+| `--dry-run` | Show the plan; write nothing |
 | `--json` | Print JSON |
 
 ## `laboro item`

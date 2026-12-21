@@ -37,7 +37,7 @@ use crate::semantic::extract::{
 use crate::semantic::index::{self, DocumentFingerprintInputs, FingerprintInputs, IndexStamp};
 use crate::semantic::links::{AttachmentLinks, item_links};
 use crate::semantic::mineru::MineruConfig;
-use crate::semantic::mineru::chunker::{CHUNKER_VERSION, Chunk, ChunkingConfig, Element, chunk_document};
+use crate::semantic::mineru::chunker::{CHUNKER_VERSION, Chunk, ChunkingConfig, Element, Paper, chunk_paper};
 use crate::semantic::mineru::document;
 use crate::semantic::pages::PageCount;
 use crate::semantic::payload::{attachment_payload, parent_item_payload};
@@ -1657,9 +1657,8 @@ impl Vectors<'_> {
                     .collect()
             })
             .collect();
-        let ids =
-            [endpoint.identity(), endpoint.legacy_identity()].map(|identity| embedding_cache::vector_id(&identity));
-        let (entries, spent) = embed_cached(self.cache, &ids, client, texts, images, progress).await?;
+        let vector_id = embedding_cache::vector_id(&endpoint.identity());
+        let (entries, spent) = embed_cached(self.cache, &vector_id, client, texts, images, progress).await?;
         let values = groups
             .into_iter()
             .zip(entries)
@@ -1693,7 +1692,7 @@ impl Vectors<'_> {
 /// what the call spent. A cache write failure only costs a later call.
 async fn embed_cached(
     cache: &EmbeddingCache,
-    [vector_id, legacy]: &[String; 2],
+    vector_id: &str,
     client: &EmbeddingClient,
     groups: Vec<Vec<String>>,
     images: bool,
@@ -1701,7 +1700,7 @@ async fn embed_cached(
 ) -> anyhow::Result<(Vec<Entry>, Tally)> {
     let ids: Vec<String> = groups.iter().map(|group| embedding_cache::content_id(group)).collect();
     let lookup = {
-        let (cache, vector_id, legacy, ids) = (cache.clone(), vector_id.clone(), legacy.clone(), ids.clone());
+        let (cache, vector_id, ids) = (cache.clone(), vector_id.to_owned(), ids.clone());
         let counts: Vec<usize> = groups.iter().map(Vec::len).collect();
         tokio::task::spawn_blocking(move || {
             ids.iter()
@@ -1710,7 +1709,7 @@ async fn embed_cached(
                     if count == 0 {
                         Some(Entry::default())
                     } else {
-                        cache.get_or_adopt(&vector_id, &legacy, id, count)
+                        cache.get(&vector_id, id, count)
                     }
                 })
                 .collect::<Vec<_>>()
@@ -1744,7 +1743,7 @@ async fn embed_cached(
         written.push((ids[at].clone(), entry.clone()));
         results[at] = Some(entry);
     }
-    let (cache, vector_id) = (cache.clone(), vector_id.clone());
+    let (cache, vector_id) = (cache.clone(), vector_id.to_owned());
     let stored = tokio::task::spawn_blocking(move || {
         written.iter().try_for_each(|(id, entry)| cache.put(&vector_id, id, entry))
     })
@@ -1821,7 +1820,7 @@ impl Composer<'_> {
         let configs: Vec<ChunkingConfig> = chunkings.iter().map(|(config, _)| config.clone()).collect();
         let (chunk_sets, producer_version) = tokio::task::spawn_blocking(move || {
             document::parse(&structured).map(|parsed| {
-                let sets: Vec<Vec<Chunk>> = configs.iter().map(|config| chunk_document(&parsed, config)).collect();
+                let sets: Vec<Paper> = configs.iter().map(|config| chunk_paper(&parsed, config)).collect();
                 (sets, parsed.producer_version)
             })
         })
@@ -1829,7 +1828,11 @@ impl Composer<'_> {
         .context("chunking task failed")??;
         let mut results = Vec::new();
         let mut enrichment: Option<EnrichStats> = None;
-        for ((_, members), mut chunks) in chunkings.into_iter().zip(chunk_sets) {
+        for ((_, members), paper) in chunkings.into_iter().zip(chunk_sets) {
+            let Paper {
+                mut chunks,
+                sections,
+            } = paper;
             let prepared: anyhow::Result<Vec<BTreeMap<Target, EnrichmentUsage>>> = async {
                 if chunks.is_empty() {
                     // Leaves the attachment's existing points untouched.
@@ -1841,7 +1844,7 @@ impl Composer<'_> {
                 };
                 progress.stage(id, Stage::Enrich);
                 let enriched = enricher
-                    .enrich(target.title, &mut chunks, images, id, progress)
+                    .enrich(target.title, &mut chunks, &sections, images, id, progress)
                     .await
                     .context("enrichment failed")?;
                 for dropped in &enriched.dropped {
@@ -2399,6 +2402,7 @@ impl Run<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::semantic::mineru::chunker::chunk_document;
 
     fn indexed(fingerprints: &[&str], hashes: &[&str]) -> IndexedAttachment {
         IndexedAttachment {

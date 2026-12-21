@@ -986,6 +986,7 @@ mod tests {
                 enrich::TargetConfig {
                     model,
                     window_chars: 6000,
+                    region_chars: 3200,
                 },
             )]),
         }

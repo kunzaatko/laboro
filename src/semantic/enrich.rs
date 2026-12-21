@@ -24,6 +24,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -36,11 +37,15 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 
 use crate::retry::{MODEL_RETRY, RetryPolicy, Verdict, retry_after_header, retrying};
-use crate::semantic::mineru::chunker::{Chunk, Element, UNIT_SEPARATOR, clip, element_range, sentences};
+use crate::semantic::mineru::chunker::{
+    Block, Chunk, Element, SectionBlocks, UNIT_SEPARATOR, clip, element_range, sentences,
+};
 use crate::semantic::mineru::references::RefKind;
 use crate::semantic::progress::{Lane, Progress, TargetId};
 use crate::semantic::usage::{EnrichmentUsage, Kind, Prices, Reported, Tally};
 use crate::text::safe_text;
+
+pub(crate) mod legacy;
 
 const CONTEXT_SYSTEM_PROMPT: &str = "You write short retrieval annotations for passages of scientific documents. \
 Answer with at most three plain sentences: no preamble, no list, no Markdown and no LaTeX.";
@@ -76,8 +81,8 @@ impl Target {
     /// fingerprints of that target alone are invalidated.
     pub(crate) const fn prompt_version(self) -> &'static str {
         match self {
-            Self::Context => "2",
-            Self::Equations | Self::Figures | Self::Tables => "5",
+            Self::Context => "3",
+            Self::Equations | Self::Figures | Self::Tables => "6",
         }
     }
 
@@ -127,8 +132,10 @@ impl ChatModel {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TargetConfig {
     pub(crate) model: ChatModel,
-    /// Characters of the surrounding section text sent with the chunk or element.
+    /// Characters of the surrounding section text sent with the region or element.
     pub(crate) window_chars: usize,
+    /// Characters of section text one context note covers; unused by element targets.
+    pub(crate) region_chars: usize,
 }
 
 impl TargetConfig {
@@ -160,6 +167,9 @@ impl EnrichmentConfig {
                 });
                 if let Some(effort) = &config.model.reasoning_effort {
                     value["reasoning_effort"] = json!(effort);
+                }
+                if *target == Target::Context {
+                    value["region_chars"] = json!(config.region_chars);
                 }
                 if *target == Target::Figures {
                     value["image"] = json!(config.sends_images(*target));
@@ -260,7 +270,8 @@ struct Message {
 /// `chunk`.
 #[derive(Debug, Clone, Copy)]
 enum Item {
-    Chunk(usize),
+    /// An index into the paper's context regions.
+    Region(usize),
     Element {
         chunk: usize,
         element: usize,
@@ -271,21 +282,11 @@ enum Item {
 impl Item {
     const fn target(self) -> Target {
         match self {
-            Self::Chunk(_) => Target::Context,
+            Self::Region(_) => Target::Context,
             Self::Element {
                 target,
                 ..
             } => target,
-        }
-    }
-
-    const fn chunk(self) -> usize {
-        match self {
-            Self::Chunk(chunk)
-            | Self::Element {
-                chunk,
-                ..
-            } => chunk,
         }
     }
 }
@@ -346,28 +347,28 @@ impl Enricher {
         &self,
         title: &str,
         chunks: &mut [Chunk],
+        sections: &[SectionBlocks],
         images: &BTreeMap<String, Vec<u8>>,
         id: TargetId,
         progress: &dyn Progress,
     ) -> Result<Enriched, EnrichError> {
         let enabled = |target: Target| self.config.targets.contains_key(&target);
-        let items: Vec<Item> = chunks
-            .iter()
-            .enumerate()
-            .filter(|(_, chunk)| !chunk.bibliography)
-            .flat_map(|(index, chunk)| {
-                let context = (enabled(Target::Context) && !chunk.front_matter).then_some(Item::Chunk(index));
-                let elements = chunk.elements.iter().enumerate().filter_map(move |(element, value)| {
-                    let target = Target::of(value.kind);
-                    enabled(target).then_some(Item::Element {
-                        chunk: index,
-                        element,
-                        target,
-                    })
-                });
-                context.into_iter().chain(elements)
+        let regions = match self.config.targets.get(&Target::Context) {
+            Some(config) => regions(chunks, sections, config.region_chars),
+            None => Vec::new(),
+        };
+        let elements = chunks.iter().enumerate().filter(|(_, chunk)| !chunk.bibliography).flat_map(|(index, chunk)| {
+            chunk.elements.iter().enumerate().filter_map(move |(element, value)| {
+                let target = Target::of(value.kind);
+                enabled(target).then_some(Item::Element {
+                    chunk: index,
+                    element,
+                    target,
+                })
             })
-            .collect();
+        });
+        let items: Vec<Item> = (0..regions.len()).map(Item::Region).chain(elements).collect();
+        let regions = &regions;
         progress.queued(id, Lane::Enrich, items.len() as u64);
         let view: &[Chunk] = chunks;
         // `Some` when the output was requested: what the request reported; and whether the answer
@@ -385,7 +386,9 @@ impl Enricher {
                     .get(&config.model.name)
                     .ok_or_else(|| EnrichError::Task(format!("model {:?} has no client", config.model.name)))?;
                 let (input, image) = match item {
-                    Item::Chunk(index) => (context_prompt(title, view, index, config.window_chars), None),
+                    Item::Region(region) => {
+                        (region_prompt(title, sections, &regions[region], config.window_chars), None)
+                    }
                     Item::Element {
                         chunk,
                         element,
@@ -395,13 +398,13 @@ impl Enricher {
                             .sends_images(target)
                             .then(|| view[chunk].elements.get(element).and_then(|value| image_of(value, images)))
                             .flatten();
-                        let prompt = element_prompt(title, view, chunk, element, config.window_chars, image.is_some());
+                        let prompt =
+                            element_prompt(title, view, sections, chunk, element, config.window_chars, image.is_some());
                         (prompt, image)
                     }
                 };
                 let key = cache_key(target, config, &input, image.as_ref());
-                let legacy = legacy_cache_key(target, config, &input, image.as_ref());
-                let (cached, reported) = match self.cache.get_or_adopt(&key, &legacy).await? {
+                let (cached, reported) = match self.cache.get(&key).await? {
                     Some(cached) => {
                         progress.reused(id, Lane::Enrich, 1);
                         (cached, None)
@@ -414,6 +417,7 @@ impl Enricher {
                             output,
                             usage: EnrichmentUsage::of(&reported),
                             cut,
+                            migrated: false,
                         };
                         self.cache.put(&key, &cached).await?;
                         progress.advance(id, Lane::Enrich, 1);
@@ -440,9 +444,23 @@ impl Enricher {
                 }
                 None => enriched.stats.cache_hits += 1,
             }
+            // A region's usage goes to its owner: each request is counted once.
+            let owner = match item {
+                Item::Region(region) => regions[region].owner.unwrap_or_default(),
+                Item::Element {
+                    chunk,
+                    ..
+                } => chunk,
+            };
             match item {
-                Item::Chunk(index) if runaway => enriched.dropped.push(format!("context note of chunk {index}")),
-                Item::Chunk(index) => chunks[index].enrichment = Some(cached.output),
+                Item::Region(_) if runaway => {
+                    enriched.dropped.push(format!("context note of chunk {owner}"));
+                }
+                Item::Region(region) => {
+                    for &chunk in &regions[region].chunks {
+                        chunks[chunk].enrichment = Some(cached.output.clone());
+                    }
+                }
                 Item::Element {
                     chunk,
                     element,
@@ -457,7 +475,7 @@ impl Enricher {
                     }
                 }
             }
-            enriched.usage[item.chunk()]
+            enriched.usage[owner]
                 .entry(target)
                 .and_modify(|usage| *usage = usage.plus(&cached.usage))
                 .or_insert(cached.usage);
@@ -467,35 +485,20 @@ impl Enricher {
 }
 
 /// The cache key of one output. Field order is the canonical JSON order (alphabetical); the
-/// optional fields are absent when unset, so a `context` key without them is the key earlier
-/// versions wrote.
+/// optional fields are absent when unset.
 fn cache_key(target: Target, config: &TargetConfig, input: &str, image: Option<&Image<'_>>) -> String {
-    keyed(target, config, input, image, None)
+    keyed(target, target.prompt_version(), config, input, image)
 }
 
-/// The key of an entry written before 0.16.0, which also hashed the base URL; read once and moved
-/// to [`cache_key`].
-fn legacy_cache_key(target: Target, config: &TargetConfig, input: &str, image: Option<&Image<'_>>) -> String {
-    keyed(target, config, input, image, Some(config.model.base_url.as_str()))
-}
-
-fn keyed(
-    target: Target,
-    config: &TargetConfig,
-    input: &str,
-    image: Option<&Image<'_>>,
-    base_url: Option<&str>,
-) -> String {
+/// [`cache_key`] with an explicit prompt version, so the migration can key the old prompts.
+fn keyed(target: Target, version: &str, config: &TargetConfig, input: &str, image: Option<&Image<'_>>) -> String {
     let mut canonical = json!({
         "input": input,
         "model": config.model.cache_model(),
-        "prompt_version": target.prompt_version(),
+        "prompt_version": version,
         "target": target.as_str(),
         "window_chars": config.window_chars,
     });
-    if let Some(base_url) = base_url {
-        canonical["base_url"] = json!(base_url);
-    }
     if let Some(image) = image {
         canonical["image"] = json!(hex::encode(Sha256::digest(image.bytes)));
     }
@@ -655,57 +658,6 @@ fn clean_output(raw: &str) -> String {
     answer.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The text of chunk `index`'s section (the contiguous chunks sharing its heading path), each chunk
-/// as `text` gives it, at most `window_chars` characters around `focus` (a chunk and a byte of its
-/// text; the middle of chunk `index` when `None`) when the section is longer. The window is cut
-/// between paragraphs, and inside the paragraph at the focus only between lines (table rows) or
-/// sentences, so it never ends inside a row or a sentence; only a single line or sentence longer
-/// than the window is cut at words.
-fn section_window<'a>(
-    chunks: &'a [Chunk],
-    index: usize,
-    window_chars: usize,
-    focus: Option<(usize, usize)>,
-    text: &dyn Fn(usize) -> Cow<'a, str>,
-) -> String {
-    let section = section_of(chunks, index);
-    let (first, last) = (*section.start(), *section.end());
-    let (focus_chunk, focus_byte) = focus.unwrap_or_else(|| {
-        let own = text(index);
-        let middle = own.chars().count() / 2;
-        (index, own.char_indices().nth(middle).map_or(own.len(), |(byte, _)| byte))
-    });
-    let texts: Vec<Cow<'a, str>> = (first..=last).map(text).collect();
-    let mut paragraphs: Vec<&str> = Vec::new();
-    let mut at = (0, 0);
-    for (offset, chunk_text) in texts.iter().enumerate() {
-        let mut start = 0;
-        for paragraph in chunk_text.split(UNIT_SEPARATOR) {
-            // The last paragraph starting at or before the focus holds it.
-            if first + offset == focus_chunk && start <= focus_byte {
-                at = (paragraphs.len(), (focus_byte - start).min(paragraph.len()));
-            }
-            paragraphs.push(paragraph);
-            start += paragraph.len() + UNIT_SEPARATOR.len();
-        }
-    }
-    window_around(&paragraphs, UNIT_SEPARATOR, at, window_chars)
-}
-
-/// The chunks of chunk `index`'s section: the contiguous chunks sharing its heading path.
-fn section_of(chunks: &[Chunk], index: usize) -> std::ops::RangeInclusive<usize> {
-    let path = &chunks[index].heading_path;
-    let mut first = index;
-    while first > 0 && chunks[first - 1].heading_path == *path {
-        first -= 1;
-    }
-    let mut last = index;
-    while last + 1 < chunks.len() && chunks[last + 1].heading_path == *path {
-        last += 1;
-    }
-    first..=last
-}
-
 /// The contiguous `pieces` around piece `focus.0` (at its byte `focus.1`), joined by `separator`,
 /// within `limit` characters: they grow on both sides while the next piece fits. A focus piece
 /// longer than the limit is cut the same way into its lines, else its sentences, else at words.
@@ -765,22 +717,151 @@ fn window_around(pieces: &[&str], separator: &str, focus: (usize, usize), limit:
 }
 
 /// The title and section lines that start every prompt.
-fn prompt_head(title: &str, chunk: &Chunk) -> String {
+fn prompt_head(title: &str, path: &[String]) -> String {
     let mut prompt = format!("Document title: {}\n", title.trim());
-    if !chunk.heading_path.is_empty() {
-        prompt.push_str(&format!("Section: {}\n", chunk.heading_path.join(" > ")));
+    if !path.is_empty() {
+        prompt.push_str(&format!("Section: {}\n", path.join(" > ")));
     }
     prompt
 }
 
-/// The user message for the context note of chunk `index`. It is also the cache input, so it
-/// contains everything the output depends on.
-fn context_prompt(title: &str, chunks: &[Chunk], index: usize, window_chars: usize) -> String {
-    let chunk = &chunks[index];
-    let mut prompt = prompt_head(title, chunk);
-    let window = section_window(chunks, index, window_chars, None, &|other| Cow::Borrowed(&chunks[other].text));
+/// `texts` (a section's blocks, or chunks) split into paragraphs, at most `window_chars`
+/// characters around `focus` (a text and a byte of it). The window is cut between paragraphs, and
+/// inside the paragraph at the focus only between lines (table rows) or sentences, so it never
+/// ends inside a row or a sentence; only a single line or sentence longer than the window is cut at
+/// words.
+fn text_window(texts: &[Cow<'_, str>], focus: (usize, usize), window_chars: usize) -> String {
+    let mut paragraphs: Vec<&str> = Vec::new();
+    let mut at = (0, 0);
+    for (index, text) in texts.iter().enumerate() {
+        let mut start = 0;
+        for paragraph in text.split(UNIT_SEPARATOR) {
+            // The last paragraph starting at or before the focus holds it.
+            if index == focus.0 && start <= focus.1 {
+                at = (paragraphs.len(), (focus.1 - start).min(paragraph.len()));
+            }
+            paragraphs.push(paragraph);
+            start += paragraph.len() + UNIT_SEPARATOR.len();
+        }
+    }
+    window_around(&paragraphs, UNIT_SEPARATOR, at, window_chars)
+}
+
+/// The block and byte holding character `offset` of `blocks` joined by [`UNIT_SEPARATOR`].
+fn block_at(blocks: &[&str], offset: usize) -> (usize, usize) {
+    let separator = UNIT_SEPARATOR.chars().count();
+    let mut left = offset;
+    for (index, block) in blocks.iter().enumerate() {
+        let chars = block.chars().count();
+        if left < chars || index + 1 == blocks.len() {
+            return (index, block.char_indices().nth(left).map_or(block.len(), |(byte, _)| byte));
+        }
+        left = left.saturating_sub(chars + separator);
+    }
+    (0, 0)
+}
+
+/// One context region: a run of a section's blocks, the chunks that take its note, and the chunk
+/// its request's usage is recorded on (the first that takes it, else the first overlapping it).
+#[derive(Debug, Clone, PartialEq)]
+struct Region {
+    section: usize,
+    blocks: Range<usize>,
+    chunks: Vec<usize>,
+    owner: Option<usize>,
+}
+
+/// The fewest near-equal runs of `blocks` of at most `limit` characters, cut at block boundaries;
+/// a block longer than `limit` may make a run longer.
+fn region_ranges(blocks: &[Block], limit: usize) -> Vec<Range<usize>> {
+    let separator = UNIT_SEPARATOR.chars().count();
+    // The character offset where each block starts.
+    let mut starts = Vec::with_capacity(blocks.len());
+    let mut total = 0;
+    for block in blocks {
+        starts.push(total);
+        total += block.text.chars().count() + separator;
+    }
+    let total = total.saturating_sub(separator);
+    let parts = total.div_ceil(limit.max(1)).max(1);
+    let mut cuts = vec![0];
+    for part in 1..parts {
+        let target = total * part / parts;
+        let nearest = (1..blocks.len()).min_by_key(|index| starts[*index].abs_diff(target));
+        if let Some(cut) = nearest
+            && cut > *cuts.last().unwrap_or(&0)
+        {
+            cuts.push(cut);
+        }
+    }
+    cuts.push(blocks.len());
+    cuts.windows(2).map(|pair| pair[0]..pair[1]).filter(|range| !range.is_empty()).collect()
+}
+
+/// The context regions of a paper: each section outside the bibliography and the front matter cut
+/// by [`region_ranges`]; every chunk outside them takes the region holding most of its characters,
+/// the earlier one on a tie. A region no chunk takes is kept, so the requests never depend on the
+/// chunk sizes.
+fn regions(chunks: &[Chunk], sections: &[SectionBlocks], limit: usize) -> Vec<Region> {
+    let mut regions: Vec<Region> = Vec::new();
+    let mut first = Vec::with_capacity(sections.len());
+    for (index, section) in sections.iter().enumerate() {
+        first.push(regions.len());
+        if section.bibliography || section.front_matter {
+            continue;
+        }
+        regions.extend(region_ranges(&section.blocks, limit).into_iter().map(|blocks| Region {
+            section: index,
+            blocks,
+            chunks: Vec::new(),
+            owner: None,
+        }));
+    }
+    for (index, chunk) in chunks.iter().enumerate() {
+        if chunk.bibliography || chunk.front_matter {
+            continue;
+        }
+        let Some(section) = sections.get(chunk.section) else {
+            continue;
+        };
+        let start = first[chunk.section];
+        let own = regions[start..].iter().take_while(|region| region.section == chunk.section).count();
+        let mut chars = vec![0usize; own];
+        for unit in &chunk.units {
+            let block = section.blocks.iter().position(|block| block.id == unit.origin);
+            let region = block
+                .and_then(|block| regions[start..start + own].iter().position(|region| region.blocks.contains(&block)));
+            if let Some(region) = region {
+                chars[region] += unit.parts.iter().map(|part| part.text.chars().count()).sum::<usize>();
+                regions[start + region].owner.get_or_insert(index);
+            }
+        }
+        let best =
+            chars.iter().enumerate().filter(|(_, count)| **count > 0).max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(&a.0)));
+        if let Some((region, _)) = best {
+            let region = &mut regions[start + region];
+            if region.chunks.is_empty() {
+                region.owner = Some(index);
+            }
+            region.chunks.push(index);
+        }
+    }
+    regions.retain(|region| region.owner.is_some());
+    regions
+}
+
+/// The user message for the context note of `region`: the title, the section, the section text
+/// around the region and the region itself. It is also the cache input.
+fn region_prompt(title: &str, sections: &[SectionBlocks], region: &Region, window_chars: usize) -> String {
+    let section = &sections[region.section];
+    let blocks: Vec<&str> = section.blocks.iter().map(|block| block.text.as_str()).collect();
+    let passage = blocks[region.blocks.clone()].join(UNIT_SEPARATOR);
+    let (block, byte) = block_at(&blocks[region.blocks.clone()], passage.chars().count() / 2);
+    let texts: Vec<Cow<'_, str>> = blocks.iter().map(|text| Cow::Borrowed(*text)).collect();
+    let window = text_window(&texts, (region.blocks.start + block, byte), window_chars);
+    let mut prompt = prompt_head(title, &section.path);
     prompt.push_str(&format!("\n<section>\n{window}\n</section>\n"));
-    prompt.push_str(&format!("\n<passage>\n{}\n</passage>\n\n", chunk.text));
+    prompt.push_str(&format!("\n<passage>\n{passage}\n</passage>\n\n"));
     prompt.push_str(
         "Write one or two plain sentences that situate the passage within the document, so that a search for \
          its topic finds it. Do not restate the passage.",
@@ -812,43 +893,48 @@ fn with_markers(text: &str, floats: &[&Element], element: &Element) -> (String, 
 /// The user message describing element `element` of chunk `index`: the title, the section, the
 /// section text around the element, where it and every other figure and table are marked
 /// (`[Equation (3)]`, `[Table 2]`), the sentences that mention it elsewhere, the element and the
-/// instruction for its kind (D9). It is also the cache input.
+/// instruction for its kind (D9). It is also the cache input. The section text is its blocks, so
+/// chunk sizes do not change it.
 fn element_prompt(
     title: &str,
     chunks: &[Chunk],
+    sections: &[SectionBlocks],
     index: usize,
     element: usize,
     window_chars: usize,
     image: bool,
 ) -> String {
     let chunk = &chunks[index];
-    let Some(element) = chunk.elements.get(element) else {
+    let (Some(element), Some(section)) = (chunk.elements.get(element), sections.get(chunk.section)) else {
         return String::new();
     };
-    // The section with the element as a marker, centred on it: the element follows in full.
-    // The figures and tables of the section stand in its chunks: their own, or the chunks that
-    // followed them to the chunk mentioning them.
-    let section = section_of(chunks, index);
-    let floats: Vec<&Element> = chunks[section.clone()]
+    let floats: Vec<&Element> = chunks
         .iter()
+        .filter(|other| other.section == chunk.section)
         .flat_map(|other| &other.elements)
         .filter(|other| other.kind != RefKind::Equation)
         .collect();
     let marked: Vec<(String, Option<usize>)> =
-        chunks[section.clone()].iter().map(|other| with_markers(&other.text, &floats, element)).collect();
-    let first = *section.start();
-    let focus = marked.iter().enumerate().find_map(|(offset, (_, own))| Some((first + offset, (*own)?)));
-    let text = |other: usize| {
-        Cow::Owned(
-            other
-                .checked_sub(first)
-                .and_then(|offset| marked.get(offset))
-                .map(|(text, _)| text.clone())
-                .unwrap_or_default(),
-        )
-    };
-    let window = section_window(chunks, index, window_chars, focus, &text);
-    let mut prompt = prompt_head(title, chunk);
+        section.blocks.iter().map(|block| with_markers(&block.text, &floats, element)).collect();
+    let focus = marked
+        .iter()
+        .enumerate()
+        .find_map(|(index, (_, own))| Some((index, (*own)?)))
+        .or_else(|| {
+            // Unmarked (an inline equation): the middle of its block.
+            let index = section.blocks.iter().position(|block| block.id == element.block)?;
+            let text = section.blocks[index].text.as_str();
+            Some((index, block_at(&[text], text.chars().count() / 2).1))
+        })
+        .unwrap_or((0, 0));
+    let texts: Vec<Cow<'_, str>> = marked.into_iter().map(|(text, _)| Cow::Owned(text)).collect();
+    let window = text_window(&texts, focus, window_chars);
+    element_prompt_body(prompt_head(title, &section.path), element, &window, image)
+}
+
+/// An element prompt after its head: the element, its context window, its mentions outside the
+/// window, its content and the instruction for its kind.
+fn element_prompt_body(mut prompt: String, element: &Element, window: &str, image: bool) -> String {
     prompt.push_str(&format!("Element: {}\n", element.heading()));
     prompt.push_str(&format!("\n<context>\n{window}\n</context>\n"));
     let mentions: Vec<&str> =
@@ -900,6 +986,9 @@ struct Cached {
     /// Whether the answer stopped at `max_tokens`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     cut: bool,
+    /// Whether `laboro index migrate` copied it from a chunk's note to a region's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    migrated: bool,
 }
 
 /// Disk cache of enrichment outputs, one JSON file per key.
@@ -921,32 +1010,17 @@ impl EnrichmentCache {
 
     /// The cached output and its usage; a missing, unreadable or usage-less entry is a miss.
     async fn get(&self, key: &str) -> Result<Option<Cached>, EnrichError> {
-        let path = self.path_for(key);
-        tokio::task::spawn_blocking(move || {
-            let bytes = std::fs::read(path).ok()?;
-            serde_json::from_slice::<Cached>(&bytes).ok().filter(|cached| cached.cut || !cached.output.is_empty())
-        })
-        .await
-        .map_err(|error| EnrichError::Task(error.to_string()))
+        let cache = self.clone();
+        let key = key.to_owned();
+        tokio::task::spawn_blocking(move || cache.read(&key))
+            .await
+            .map_err(|error| EnrichError::Task(error.to_string()))
     }
 
-    /// [`Self::get`], else the entry at `legacy`, moved to `key`.
-    async fn get_or_adopt(&self, key: &str, legacy: &str) -> Result<Option<Cached>, EnrichError> {
-        if let Some(cached) = self.get(key).await? {
-            return Ok(Some(cached));
-        }
-        let Some(cached) = self.get(legacy).await? else {
-            return Ok(None);
-        };
-        let (from, to) = (self.path_for(legacy), self.path_for(key));
-        tokio::task::spawn_blocking(move || {
-            if let Err(error) = std::fs::rename(from, to) {
-                tracing::warn!(%error, "an enrichment cache entry could not be moved to its new key");
-            }
-        })
-        .await
-        .map_err(|error| EnrichError::Task(error.to_string()))?;
-        Ok(Some(cached))
+    /// [`Self::get`], blocking.
+    fn read(&self, key: &str) -> Option<Cached> {
+        let bytes = std::fs::read(self.path_for(key)).ok()?;
+        serde_json::from_slice::<Cached>(&bytes).ok().filter(|cached| cached.cut || !cached.output.is_empty())
     }
 
     /// Publishes an output atomically (temporary file, then rename). The cache only saves work, so
@@ -970,7 +1044,7 @@ impl EnrichmentCache {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use httpmock::prelude::*;
 
     use super::*;
@@ -985,6 +1059,7 @@ mod tests {
             boxes: Vec::new(),
             images: Vec::new(),
             ordinal: 0,
+            section: 0,
             bibliography: false,
             front_matter: false,
             references: Vec::new(),
@@ -1005,13 +1080,70 @@ mod tests {
             page: 1,
             bbox: None,
             ordinal: 0,
+            block: 0,
             chunk_ordinal: 0,
             mentions: Vec::new(),
             description: None,
         }
     }
 
-    fn model(server: &MockServer, name: &str) -> ChatModel {
+    /// Sections of `chunks`: contiguous chunks sharing a heading path form one, each chunk one block
+    /// of its text (its id the chunk's index).
+    fn sections_of(chunks: &mut [Chunk]) -> Vec<SectionBlocks> {
+        use crate::semantic::mineru::chunker::{ChunkPart, ChunkUnit};
+        let mut sections: Vec<SectionBlocks> = Vec::new();
+        for (index, chunk) in chunks.iter_mut().enumerate() {
+            if sections.last().is_none_or(|section| section.path != chunk.heading_path) {
+                sections.push(SectionBlocks {
+                    path: chunk.heading_path.clone(),
+                    bibliography: chunk.bibliography,
+                    front_matter: chunk.front_matter,
+                    blocks: Vec::new(),
+                });
+            }
+            chunk.section = sections.len() - 1;
+            chunk.units = vec![ChunkUnit {
+                sep: UNIT_SEPARATOR,
+                parts: vec![ChunkPart {
+                    block_type: "text".into(),
+                    text: chunk.text.clone(),
+                }],
+                origin: index,
+            }];
+            for element in &mut chunk.elements {
+                element.block = index;
+            }
+            if let Some(section) = sections.last_mut() {
+                section.blocks.push(Block {
+                    id: index,
+                    text: chunk.text.clone(),
+                    bibliography: chunk.bibliography,
+                });
+            }
+        }
+        sections
+    }
+
+    impl Enricher {
+        /// [`Enricher::enrich`] with [`sections_of`] the chunks.
+        async fn enrich_chunks(
+            &self,
+            title: &str,
+            chunks: &mut [Chunk],
+            images: &BTreeMap<String, Vec<u8>>,
+            id: TargetId,
+            progress: &dyn Progress,
+        ) -> Result<Enriched, EnrichError> {
+            let sections = sections_of(chunks);
+            self.enrich(title, chunks, &sections, images, id, progress).await
+        }
+    }
+
+    fn texts<'a>(texts: &[&'a str]) -> Vec<Cow<'a, str>> {
+        texts.iter().map(|text| Cow::Borrowed(*text)).collect()
+    }
+
+    pub(super) fn model(server: &MockServer, name: &str) -> ChatModel {
         ChatModel {
             name: name.into(),
             base_url: Url::parse(&server.url(format!("/{name}/v1/"))).expect("url"),
@@ -1042,6 +1174,7 @@ mod tests {
                         TargetConfig {
                             model: (*model).clone(),
                             window_chars,
+                            region_chars: 3200,
                         },
                     )
                 })
@@ -1049,7 +1182,7 @@ mod tests {
         }
     }
 
-    fn config(server: &MockServer, targets: &[Target]) -> EnrichmentConfig {
+    pub(super) fn config(server: &MockServer, targets: &[Target]) -> EnrichmentConfig {
         let local = model(server, "local");
         config_with(&targets.iter().map(|target| (*target, &local)).collect::<Vec<_>>())
     }
@@ -1096,66 +1229,141 @@ mod tests {
     }
 
     #[test]
-    fn section_window_covers_the_section_and_centres_when_truncated() {
-        let chunks = vec![
-            chunk("alpha", &["text"], &["A"]),
-            chunk("beta", &["text"], &["B"]),
-            chunk("gamma", &["text"], &["B"]),
-            chunk("delta", &["text"], &["C"]),
-        ];
-        let own = |index: usize| Cow::Borrowed(chunks[index].text.as_str());
-        assert_eq!(section_window(&chunks, 2, 100, None, &own), "beta\n\ngamma");
-        assert_eq!(section_window(&chunks, 0, 100, None, &own), "alpha");
-        assert_eq!(section_window(&chunks, 1, 6, None, &own), "beta", "whole paragraphs only");
-        let between = vec![chunk("xx", &["text"], &["A"]), chunk("aa\n\nbb", &["text"], &["A"])];
-        let own_between = |index: usize| Cow::Borrowed(between[index].text.as_str());
-        assert_eq!(section_window(&between, 1, 2, None, &own_between), "aa", "a middle between paragraphs");
-        let words = |word: &str| format!("{word} ").repeat(10).trim_end().to_owned();
-        let long = vec![
-            chunk(&words("aa"), &["text"], &[]),
-            chunk(&format!("{}\n\n{}", words("bb"), words("cc")), &["text"], &[]),
-            chunk(&words("dd"), &["text"], &[]),
-        ];
-        let own = |index: usize| Cow::Borrowed(long[index].text.as_str());
-        assert_eq!(section_window(&long, 1, 70, Some((1, 40)), &own), format!("{}\n\n{}", words("bb"), words("cc")));
-        assert_eq!(section_window(&long, 1, 70, Some((2, 0)), &own), format!("{}\n\n{}", words("cc"), words("dd")));
+    fn sections_split_into_the_fewest_near_equal_regions_at_block_boundaries() {
+        let block = |id: usize, chars: usize| Block {
+            id,
+            text: "x".repeat(chars),
+            bibliography: false,
+        };
+        let blocks: Vec<Block> = (0..6).map(|id| block(id, 1000)).collect();
+        assert_eq!(region_ranges(&blocks, 3200), [0..3, 3..6]);
+        assert_eq!(region_ranges(&blocks, 10_000), vec![(0..6)]);
+        assert_eq!(region_ranges(&[block(0, 9000)], 3200), vec![(0..1)], "a long block stays whole");
     }
 
     #[test]
-    fn section_windows_end_between_paragraphs_table_rows_or_sentences() {
-        let table = "Table 1. Numbers.\n| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |";
-        let prose = "Earlier prose. ".repeat(10).trim_end().to_owned();
-        let chunks = vec![
-            chunk(&format!("{prose}\n\nThe table follows."), &["text"], &["2 Results"]),
-            chunk(table, &["table"], &["2 Results"]),
-            chunk("Later prose that discusses it.", &["text"], &["2 Results"]),
+    fn a_chunk_takes_the_region_holding_most_of_it_and_untaken_regions_stay() {
+        use crate::semantic::mineru::chunker::{ChunkPart, ChunkUnit};
+        let texts = ["a".repeat(1000), "b".repeat(1000), "c".repeat(1000), "d".repeat(100)];
+        let sections = vec![SectionBlocks {
+            path: vec!["1 Intro".into()],
+            bibliography: false,
+            front_matter: false,
+            blocks: texts
+                .iter()
+                .enumerate()
+                .map(|(id, text)| Block {
+                    id,
+                    text: text.clone(),
+                    bibliography: false,
+                })
+                .collect(),
+        }];
+        let holding = |origins: &[usize]| Chunk {
+            units: origins
+                .iter()
+                .map(|origin| ChunkUnit {
+                    sep: UNIT_SEPARATOR,
+                    parts: vec![ChunkPart {
+                        block_type: "text".into(),
+                        text: texts[*origin].clone(),
+                    }],
+                    origin: *origin,
+                })
+                .collect(),
+            ..chunk("", &["text"], &["1 Intro"])
+        };
+        let split = regions(&[holding(&[0, 1, 2]), holding(&[3])], &sections, 2100);
+        let taken: Vec<(Range<usize>, Vec<usize>)> =
+            split.iter().map(|region| (region.blocks.clone(), region.chunks.clone())).collect();
+        assert_eq!(taken, [(0..2, vec![0]), (2..4, vec![1])]);
+        let one = regions(&[holding(&[0, 1, 2, 3])], &sections, 2100);
+        assert_eq!((one[1].chunks.len(), one[1].owner), (0, Some(0)), "kept, its cost on the overlapping chunk");
+    }
+
+    #[test]
+    fn enrichment_inputs_do_not_depend_on_chunk_sizes() {
+        use std::collections::BTreeSet;
+
+        use crate::semantic::mineru::chunker::{ChunkingConfig, Paper, chunk_paper};
+        let fixtures: [&[u8]; 2] = [
+            include_bytes!("mineru/fixtures/standard_structured_content_full.json"),
+            include_bytes!("mineru/fixtures/event_collapse_structured_content.json"),
         ];
-        let own = |index: usize| Cow::Borrowed(chunks[index].text.as_str());
-        let around = section_window(&chunks, 1, table.len() + 60, Some((1, 0)), &own);
+        for structured in fixtures {
+            let parsed = crate::semantic::mineru::document::parse(structured).expect("parses");
+            let inputs = |target_chars: usize, max_chars: usize| {
+                let config = ChunkingConfig {
+                    target_chars,
+                    max_chars,
+                    ..ChunkingConfig::default()
+                };
+                let Paper {
+                    chunks,
+                    sections,
+                } = chunk_paper(&parsed, &config);
+                let mut inputs: BTreeSet<String> = regions(&chunks, &sections, 3200)
+                    .iter()
+                    .map(|region| region_prompt("Paper", &sections, region, 6000))
+                    .collect();
+                for (index, chunk) in chunks.iter().enumerate().filter(|(_, chunk)| !chunk.bibliography) {
+                    for position in 0..chunk.elements.len() {
+                        inputs.insert(element_prompt("Paper", &chunks, &sections, index, position, 1500, false));
+                    }
+                }
+                inputs
+            };
+            let small = inputs(1600, 3200);
+            assert!(small.len() > 10, "the fixture has regions and elements");
+            assert_eq!(small, inputs(2400, 4800));
+            assert_eq!(small, inputs(800, 1600));
+        }
+    }
+
+    #[test]
+    fn text_windows_centre_on_the_focus_and_keep_whole_paragraphs() {
+        assert_eq!(text_window(&texts(&["beta", "gamma"]), (1, 0), 100), "beta\n\ngamma");
+        assert_eq!(text_window(&texts(&["beta", "gamma"]), (0, 2), 6), "beta", "whole paragraphs only");
+        assert_eq!(text_window(&texts(&["xx", "aa\n\nbb"]), (1, 3), 2), "aa", "a focus between paragraphs");
+        let words = |word: &str| format!("{word} ").repeat(10).trim_end().to_owned();
+        let middle = format!("{}\n\n{}", words("bb"), words("cc"));
+        let long = [words("aa"), middle, words("dd")];
+        let long: Vec<Cow<'_, str>> = long.iter().map(|text| Cow::Borrowed(text.as_str())).collect();
+        assert_eq!(text_window(&long, (1, 40), 70), format!("{}\n\n{}", words("bb"), words("cc")));
+        assert_eq!(text_window(&long, (2, 0), 70), format!("{}\n\n{}", words("cc"), words("dd")));
+    }
+
+    #[test]
+    fn text_windows_end_between_paragraphs_table_rows_or_sentences() {
+        let table = "Table 1. Numbers.\n| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |";
+        let prose = format!("{}\n\nThe table follows.", "Earlier prose. ".repeat(10).trim_end());
+        let blocks = texts(&[&prose, table, "Later prose that discusses it."]);
+        let around = text_window(&blocks, (1, 0), table.len() + 60);
         assert_eq!(around, format!("The table follows.\n\n{table}\n\nLater prose that discusses it."));
-        let rows = section_window(&chunks, 1, 40, Some((1, 30)), &own);
+        let rows = text_window(&blocks, (1, 30), 40);
         assert!(rows.chars().count() <= 40 && rows.contains("| --- | --- |"), "{rows}");
         assert!(rows.lines().all(|line| table.lines().any(|row| row == line)), "whole rows: {rows}");
-        let sentences = section_window(&chunks, 0, 50, Some((0, 20)), &own);
+        let sentences = text_window(&blocks, (0, 20), 50);
         assert_eq!(sentences, "Earlier prose. Earlier prose. Earlier prose.", "whole sentences");
     }
 
     #[test]
     fn element_prompts_centre_on_the_element_and_follow_its_kind() {
         let text = format!("{} Then $$L = x^2$$ follows. {}", "a".repeat(3000), "z".repeat(3000));
-        let chunks = vec![Chunk {
+        let mut chunks = vec![Chunk {
             elements: vec![element(RefKind::Equation, "$$L = x^2$$"), element(RefKind::Figure, "Figure 1. Error.")],
             ..chunk(&text, &["text", "equation"], &["2 Model"])
         }];
-        let equation = element_prompt("Paper", &chunks, 0, 0, 200, false);
+        let sections = sections_of(&mut chunks);
+        let equation = element_prompt("Paper", &chunks, &sections, 0, 0, 200, false);
         assert!(equation.contains("Section: 2 Model") && equation.contains("<latex>\n$$L = x^2$$"));
         let context = equation.split("<context>").nth(1).expect("context");
         assert!(context.contains("Then $$L = x^2$$ follows."), "the window holds the element's surroundings");
-        let figure = element_prompt("Paper", &chunks, 0, 1, 200, true);
+        let figure = element_prompt("Paper", &chunks, &sections, 0, 1, 200, true);
         assert!(figure.contains("<caption>") && figure.contains("image is attached"));
         assert_ne!(
             figure,
-            element_prompt("Paper", &chunks, 0, 1, 200, false),
+            element_prompt("Paper", &chunks, &sections, 0, 1, 200, false),
             "the prompt says whether an image is sent"
         );
     }
@@ -1166,7 +1374,7 @@ mod tests {
             anchor: "$$L = x^2$$".into(),
             ..element(RefKind::Equation, "L = x^2")
         };
-        let chunks = vec![
+        let mut chunks = vec![
             Chunk {
                 elements: vec![equation],
                 ..chunk("The loss is\n\n$$L = x^2$$\n\nwhere x is the input.", &["text", "equation"], &["2 Model"])
@@ -1176,10 +1384,11 @@ mod tests {
                 ..chunk("Figure 1. Error.", &["image"], &["2 Model"])
             },
         ];
-        let equation = element_prompt("Paper", &chunks, 0, 0, 200, false);
+        let sections = sections_of(&mut chunks);
+        let equation = element_prompt("Paper", &chunks, &sections, 0, 0, 200, false);
         assert!(equation.contains("The loss is\n\n[Equation]\n\nwhere x is the input."), "{equation}");
         assert_eq!(equation.matches("L = x^2").count(), 1, "{equation}");
-        let figure = element_prompt("Paper", &chunks, 1, 0, 200, false);
+        let figure = element_prompt("Paper", &chunks, &sections, 1, 0, 200, false);
         assert!(figure.contains("where x is the input.\n\n[Figure]\n</context>"), "{figure}");
         assert_eq!(figure.matches("Figure 1. Error.").count(), 1, "{figure}");
     }
@@ -1195,7 +1404,7 @@ mod tests {
             mentions: vec!["Table 2 reports the results.".into(), "Elsewhere, Table 2 is cited.".into()],
             ..table("2", "| b |")
         };
-        let chunks = vec![
+        let mut chunks = vec![
             Chunk {
                 elements: vec![placed],
                 ..chunk("Table 2 reports the results.", &["text"], &["4 Results"])
@@ -1206,30 +1415,14 @@ mod tests {
             },
             chunk("Table 2. Results.\n| b |", &["table"], &["4 Results"]),
         ];
-        let prompt = element_prompt("Paper", &chunks, 0, 0, 500, false);
+        let sections = sections_of(&mut chunks);
+        let prompt = element_prompt("Paper", &chunks, &sections, 0, 0, 500, false);
         assert!(
             prompt.contains("<context>\nTable 2 reports the results.\n\n[Table 1]\n\n[Table 2]\n</context>"),
             "{prompt}"
         );
         assert!(prompt.contains("<mentions>\nElsewhere, Table 2 is cited.\n</mentions>"), "{prompt}");
         assert_eq!(prompt.matches("| b |").count(), 1, "{prompt}");
-    }
-
-    #[tokio::test]
-    async fn an_output_under_its_legacy_key_is_adopted() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let cache = EnrichmentCache::new(dir.path());
-        let cached = Cached {
-            output: "described".into(),
-            usage: EnrichmentUsage::default(),
-            cut: false,
-        };
-        cache.put("old", &cached).await.expect("writes");
-        let adopted = cache.get_or_adopt("new", "old").await.expect("reads").expect("hit");
-        assert_eq!(adopted, cached);
-        assert_eq!(cache.get("new").await.expect("reads"), Some(cached), "moved to the new key");
-        assert_eq!(cache.get("old").await.expect("reads"), None);
-        assert_eq!(cache.get_or_adopt("other", "missing").await.expect("reads"), None);
     }
 
     #[tokio::test]
@@ -1247,7 +1440,7 @@ mod tests {
         for _ in 0..2 {
             let mut chunks = vec![chunk("Prose", &["text"], &["1 Intro"])];
             let enriched = build(&config, dir.path(), None)
-                .enrich("Paper", &mut chunks, &no_images(), 0, &NoProgress)
+                .enrich_chunks("Paper", &mut chunks, &no_images(), 0, &NoProgress)
                 .await
                 .expect("a cut answer fails nothing");
             assert_eq!(chunks[0].enrichment, None);
@@ -1267,13 +1460,16 @@ mod tests {
                 ..EnrichmentUsage::default()
             },
             cut: false,
+            migrated: false,
         };
         let mut chunks = vec![chunk("Other prose", &["text"], &["1 Intro"])];
-        let input = context_prompt("Paper", &chunks, 0, lower.targets[&Target::Context].window_chars);
+        let sections = sections_of(&mut chunks);
+        let region = &regions(&chunks, &sections, 3200)[0];
+        let input = region_prompt("Paper", &sections, region, lower.targets[&Target::Context].window_chars);
         let key = cache_key(Target::Context, &lower.targets[&Target::Context], &input, None);
         EnrichmentCache::new(dir.path()).put(&key, &normal).await.expect("writes");
         let enriched = build(&lower, dir.path(), None)
-            .enrich("Paper", &mut chunks, &no_images(), 0, &NoProgress)
+            .enrich_chunks("Paper", &mut chunks, &no_images(), 0, &NoProgress)
             .await
             .expect("enriches");
         assert_eq!((chunks[0].enrichment.as_deref(), enriched.stats.cache_hits), (None, 1));
@@ -1306,7 +1502,7 @@ mod tests {
             },
         ];
         let enriched = enricher(&server, &[Target::Context], dir.path(), Some("secret"))
-            .enrich("Paper", &mut chunks, &no_images(), 0, &NoProgress)
+            .enrich_chunks("Paper", &mut chunks, &no_images(), 0, &NoProgress)
             .await
             .expect("enriches");
         mock.assert_calls(1);
@@ -1366,7 +1562,7 @@ mod tests {
         ];
         let images = BTreeMap::from([("images/f.png".to_owned(), b"\x89PNG\r\n\x1a\n".to_vec())]);
         let enriched = build(&config, dir.path(), None)
-            .enrich("Paper", &mut chunks, &images, 0, &NoProgress)
+            .enrich_chunks("Paper", &mut chunks, &images, 0, &NoProgress)
             .await
             .expect("enriches");
         equations.assert_calls(1);
@@ -1406,14 +1602,17 @@ mod tests {
         };
         let images = BTreeMap::from([("images/f.png".to_owned(), b"png".to_vec())]);
         let text_model = enricher(&server, &[Target::Figures], dir.path(), None);
-        text_model.enrich("Paper", &mut make("images/f.png"), &images, 0, &NoProgress).await.expect("text model");
+        text_model
+            .enrich_chunks("Paper", &mut make("images/f.png"), &images, 0, &NoProgress)
+            .await
+            .expect("text model");
         let vision = ChatModel {
             vision: true,
             ..model(&server, "local")
         };
         let vision_model = build(&config_with(&[(Target::Figures, &vision)]), dir.path(), None);
         let mut missing = make("images/missing.png");
-        vision_model.enrich("Paper", &mut missing, &images, 0, &NoProgress).await.expect("missing image");
+        vision_model.enrich_chunks("Paper", &mut missing, &images, 0, &NoProgress).await.expect("missing image");
         with_image.assert_calls(0);
         mock.assert_calls(1);
         assert_eq!(missing[0].elements[0].description.as_deref(), Some("A plot."), "a cache hit: same caption prompt");
@@ -1427,10 +1626,11 @@ mod tests {
         let make = || vec![chunk("Prose", &["text"], &["1 Intro"])];
         let enricher = enricher(&server, &[Target::Context], dir.path(), None);
         let mut first = make();
-        let requested = enricher.enrich("Paper", &mut first, &no_images(), 0, &NoProgress).await.expect("first");
+        let requested = enricher.enrich_chunks("Paper", &mut first, &no_images(), 0, &NoProgress).await.expect("first");
         assert_eq!(requested.stats.requests, 1);
         let mut second = make();
-        let enriched = enricher.enrich("Paper", &mut second, &no_images(), 0, &NoProgress).await.expect("second");
+        let enriched =
+            enricher.enrich_chunks("Paper", &mut second, &no_images(), 0, &NoProgress).await.expect("second");
         assert_eq!(
             enriched.stats,
             EnrichStats {
@@ -1444,7 +1644,8 @@ mod tests {
         assert!(dir.path().join("enrichment").read_dir().expect("dir").count() == 1);
         // A different title changes the prompt and therefore the key.
         let mut other = make();
-        let third = enricher.enrich("Other paper", &mut other, &no_images(), 0, &NoProgress).await.expect("third");
+        let third =
+            enricher.enrich_chunks("Other paper", &mut other, &no_images(), 0, &NoProgress).await.expect("third");
         assert_eq!(third.stats.requests, 1);
     }
 
@@ -1458,7 +1659,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let enricher = enricher(&server, &[Target::Context], dir.path(), None);
         let mut chunks = vec![chunk("Prose", &["text"], &[])];
-        let error = enricher.enrich("Paper", &mut chunks, &no_images(), 0, &NoProgress).await.expect_err("fails");
+        let error =
+            enricher.enrich_chunks("Paper", &mut chunks, &no_images(), 0, &NoProgress).await.expect_err("fails");
         assert!(error.to_string().contains("500") && error.to_string().contains("model crashed"), "{error}");
         assert_eq!(chunks[0].enrichment, None);
         failing.assert_calls(MODEL_RETRY.total_attempts.get() as usize);
@@ -1468,12 +1670,13 @@ mod tests {
             when.method(POST).path("/local/v1/chat/completions");
             then.status(400).body("no such model");
         });
-        assert!(enricher.enrich("Paper", &mut chunks, &no_images(), 0, &NoProgress).await.is_err());
+        assert!(enricher.enrich_chunks("Paper", &mut chunks, &no_images(), 0, &NoProgress).await.is_err());
         rejected.assert_calls(1);
         rejected.delete();
 
         reply(&server, "<think>only thoughts</think>");
-        let error = enricher.enrich("Paper", &mut chunks, &no_images(), 0, &NoProgress).await.expect_err("empty");
+        let error =
+            enricher.enrich_chunks("Paper", &mut chunks, &no_images(), 0, &NoProgress).await.expect_err("empty");
         assert!(matches!(error, EnrichError::Response(_)), "{error}");
         assert!(!dir.path().join("enrichment").exists(), "nothing was cached");
     }
@@ -1496,7 +1699,8 @@ mod tests {
             }]
         };
         let mut first = make();
-        let requested = enricher.enrich("Paper", &mut first, &no_images(), 0, &NoProgress).await.expect("requested");
+        let requested =
+            enricher.enrich_chunks("Paper", &mut first, &no_images(), 0, &NoProgress).await.expect("requested");
         let one = EnrichmentUsage {
             input_tokens: Some(120),
             cached_input_tokens: 100,
@@ -1509,7 +1713,7 @@ mod tests {
         assert_eq!(requested.spent[&Target::Equations].charged.input_tokens, 240);
         assert_eq!(requested.spent[&Target::Context].charged_cost, 0.001);
         let mut second = make();
-        let cached = enricher.enrich("Paper", &mut second, &no_images(), 0, &NoProgress).await.expect("cached");
+        let cached = enricher.enrich_chunks("Paper", &mut second, &no_images(), 0, &NoProgress).await.expect("cached");
         assert_eq!(cached.usage, requested.usage, "a hit records what the output cost to make");
         assert!(cached.spent.is_empty());
         mock.assert_calls(3);
@@ -1519,7 +1723,7 @@ mod tests {
             std::fs::write(entry.expect("entry").path(), r#"{"output": "Old."}"#).expect("rewrites");
         }
         let mut third = make();
-        let again = enricher.enrich("Paper", &mut third, &no_images(), 0, &NoProgress).await.expect("again");
+        let again = enricher.enrich_chunks("Paper", &mut third, &no_images(), 0, &NoProgress).await.expect("again");
         assert_eq!(again.stats.requests, 3);
     }
 
@@ -1546,15 +1750,10 @@ mod tests {
         changed.window_chars = context.window_chars;
         changed.model.model = "other".into();
         assert_ne!(key, cache_key(Target::Context, &changed, "input", None));
-        // The provider is no input: the same model elsewhere shares the key, the legacy key is the old one.
+        // The provider is no input: the same model elsewhere shares the key.
         let mut moved = context.clone();
         moved.model.base_url = Url::parse("http://localhost:11434/v1/").expect("url");
         assert_eq!(key, cache_key(Target::Context, &moved, "input", None));
-        assert_ne!(key, legacy_cache_key(Target::Context, context, "input", None));
-        assert_ne!(
-            legacy_cache_key(Target::Context, context, "input", None),
-            legacy_cache_key(Target::Context, &moved, "input", None)
-        );
         // Another name of the same model, cached as `m`.
         changed.model.cache_as = Some("m".into());
         let mut local = context.clone();
@@ -1618,13 +1817,16 @@ mod tests {
             ..model(&server, "local")
         };
         let enricher = build(&config_with(&[(Target::Context, &limited)]), dir.path(), None);
-        let make = |prefix: &str| (0..4).map(|n| chunk(&format!("{prefix} {n}"), &["text"], &[])).collect::<Vec<_>>();
+        // Four sections, so four context regions each.
+        let make = |prefix: &str| {
+            (0..4).map(|n| chunk(&format!("{prefix} {n}"), &["text"], &[["A", "B", "C", "D"][n]])).collect::<Vec<_>>()
+        };
         let (mut first, mut second) = (make("first"), make("second"));
         let started = std::time::Instant::now();
         let images = no_images();
         let (a, b) = tokio::join!(
-            enricher.enrich("Paper", &mut first, &images, 0, &NoProgress),
-            enricher.enrich("Paper", &mut second, &images, 1, &NoProgress)
+            enricher.enrich_chunks("Paper", &mut first, &images, 0, &NoProgress),
+            enricher.enrich_chunks("Paper", &mut second, &images, 1, &NoProgress)
         );
         let elapsed = started.elapsed();
         assert_eq!(a.expect("first").stats.requests + b.expect("second").stats.requests, 8);
@@ -1648,7 +1850,7 @@ mod tests {
         let mut chunks =
             vec![chunk("one", &["text"], &["A"]), chunk("two", &["text"], &["B"]), chunk("three", &["text"], &["C"])];
         let stats = enricher(&server, &[Target::Context], dir.path(), None)
-            .enrich("Paper", &mut chunks, &no_images(), 0, &NoProgress)
+            .enrich_chunks("Paper", &mut chunks, &no_images(), 0, &NoProgress)
             .await
             .expect("enriches");
         assert_eq!(stats.stats.requests, 3);

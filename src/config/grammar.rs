@@ -596,6 +596,9 @@ pub(crate) struct EnrichmentTargetRaw {
     /// Characters of surrounding text; default 6,000 for `context`, 1,500 for the element targets.
     #[serde(default)]
     pub(crate) window_chars: Option<usize>,
+    /// Characters of section text one context note covers; `context` only, default 3,200.
+    #[serde(default)]
+    pub(crate) region_chars: Option<usize>,
 }
 
 /// The `[chunking]` namespace: element policy and chunk sizes.

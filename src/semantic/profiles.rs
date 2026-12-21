@@ -691,6 +691,7 @@ mod tests {
             boxes: Vec::new(),
             images: Vec::new(),
             ordinal: 1,
+            section: 0,
             bibliography: false,
             front_matter: false,
             references: Vec::new(),
@@ -698,6 +699,7 @@ mod tests {
             units: vec![ChunkUnit {
                 sep: "\n\n",
                 parts: vec![part("text", "Body text."), part("equation", "$$x = y$$")],
+                origin: 0,
             }],
             elements: Vec::new(),
         }
@@ -766,6 +768,7 @@ mod tests {
             page: 3,
             bbox: None,
             ordinal: 0,
+            block: 0,
             chunk_ordinal: 1,
             mentions: Vec::new(),
             description: description.map(str::to_owned),

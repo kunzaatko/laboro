@@ -22,7 +22,7 @@ Element and context windows are cut from the section's paragraphs, tables and li
 
 ### D3. Context regions
 
-A section is split at paragraph boundaries into the fewest near-equal parts of at most `region_chars`; a single paragraph longer than that is one region. Each region gets one note, prompted with the region as the passage and the section window around it. A chunk takes the note of the region holding most of its characters (ties: the earlier region).
+A section is split at paragraph boundaries into the fewest near-equal parts of at most `region_chars`; a single paragraph longer than that is one region. Each region gets one note, prompted with the region as the passage and the section window around it. A chunk takes the note of the region holding most of its characters (ties: the earlier region). A region no chunk takes still gets its note, recorded on the first chunk overlapping it, so the requests never depend on chunk sizes.
 
 Why 3,200 characters (about 800 tokens): no study compares note granularities; every published setup writes one note per chunk, with chunks of 800 tokens (Anthropic's contextual retrieval), about 1,500 characters (Mangla 2026) or about 250 tokens (QASPER ablations). Gains of LLM notes over heading-path prefixes are small and mixed in independent studies (+5.5 recall points under hybrid retrieval in one, below a placebo prefix on one corpus in another), largest for lexical retrieval. A region much smaller than the chunk wastes notes a chunk never uses; a much larger one dilutes the note into a section summary, which heading paths already give. 3,200 equals the default `max_chars` and Anthropic's chunk size, so a default chunk gets about one note; it halves the requests at `target_chars = 1600`. The eval set should compare 1,600, 3,200 and whole sections before the default is trusted.
 
@@ -30,7 +30,7 @@ Why 3,200 characters (about 800 tokens): no study compares note granularities; e
 
 Takes the sync selectors, `--dry-run` and the index lock. For each selected attachment with a cached MinerU result it chunks the paper the old way and the new way with the current configuration, and copies each cached answer to its new key:
 
-- element descriptions: same element (by kind and number, else content), exact copy;
+- element descriptions: same element (its block and content, which both chunkings share), exact copy;
 - context notes: a region gets the old note of the old chunk holding the region's middle character, written with `migrated: true`.
 
 No model, embedding or Qdrant request. It reports copied, already present and missing (no old entry: enriched under other settings, or never). Old entries are left in place. Run it before changing any chunking or enrichment setting. The old placement and prompt builders live in one module that this command alone uses, deleted with it in the next minor release.

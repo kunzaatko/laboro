@@ -18,7 +18,7 @@ Dense vectors SHALL be cached under `<cache_dir>/embeddings`, keyed by their end
 - **THEN** its first sync sends no embedding request for `body`
 
 ### Requirement: Context notes SHALL be written per region
-Each section SHALL be split at paragraph boundaries into the fewest near-equal regions of at most `region_chars` (a longer paragraph is one region). The `context` model SHALL write one note per region, prompted with the region and the section window around it. A chunk SHALL take the note of the region holding most of its characters, the earlier one on a tie.
+Each section SHALL be split at paragraph boundaries into the fewest near-equal regions of at most `region_chars` (a longer paragraph is one region). The `context` model SHALL write one note per region, prompted with the region and the section window around it. A chunk SHALL take the note of the region holding most of its characters, the earlier one on a tie; a region no chunk takes SHALL still be requested.
 
 #### Scenario: Two chunks in one region
 - **WHEN** a 3,000-character section forms two chunks and `region_chars` is 3,200

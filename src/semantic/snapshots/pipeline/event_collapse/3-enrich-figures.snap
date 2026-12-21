@@ -17,9 +17,9 @@ This paper proposes a novel, computationally efficient regularizer to mitigate e
 
 1 Department of Electronics and Electrical Engineering, Faculty of Science and Technology, Keio University, Kanagawa, Japan. <sup>2</sup> Department of Electrical Engineering and Computer Science, Technische Universität Berlin, Berlin, Germany. <sup>3</sup> Einstein Center Digital Future and Science of Intelligence Excellence Cluster, Berlin, Germany.
 
-The above contributions open the door to efficient and interpretable regularizers for motion estimation problems with geometrically-meaningful parametrizations.
-
 [Figure 2]
+
+The above contributions open the door to efficient and interpretable regularizers for motion estimation problems with geometrically-meaningful parametrizations.
 </context>
 
 <mentions>
@@ -93,7 +93,7 @@ Fig. 4: Regularizer R for the 1-DOF warp, (10).
 The figure's image is attached. Describe it for someone searching for it: what kind of chart or picture it is; for a chart, its axes and units, the key values and trends; and the questions the figure answers. Take names and units from the caption and the context. At most four sentences.
 [image_url] <image images/page_3_chart_1.webp>
 
-=== Figure 5 (element 18) · chunk 27 · model vision-model ===
+=== Figure 5 (element 18) · chunk 26 · model vision-model ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 Section: 4 EXPERIMENTS > 4.1 Setup: Datasets and Evaluation Metrics > 4.1.1 Datasets
 Element: Figure 5
@@ -124,7 +124,7 @@ Fig. 5: Qualitative results. (a) Original events. (b)-(d) Results without regula
 The figure's image is attached. Describe it for someone searching for it: what kind of chart or picture it is; for a chart, its axes and units, the key values and trends; and the questions the figure answers. Take names and units from the caption and the context. At most four sentences.
 [image_url] <image images/page_5_image_4.webp>
 
-=== Figure 6 (element 22) · chunk 33 · model vision-model ===
+=== Figure 6 (element 22) · chunk 32 · model vision-model ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 Section: 4 EXPERIMENTS > 4.3 Runtime Comparison
 Element: Figure 6
@@ -132,9 +132,9 @@ Element: Figure 6
 <context>
 Table 3 reports the runtime comparison of the methods, notably with respect to the original CMax (“No regularizer”). We use Python (3.9.12) on a CPU (Mac M1 2020, 8 Cores), and average the runtime over 400 trials. The whitening technique [24] is slower than the original CMax (“No regularizer”). The runtime difference is due to an extra SVD step on the events, which is more noticeable (2× slower) in the DSEC dataset than in MVSEC because it uses more events. The “Deformation” regularizer in [23] is also two to three times slower than the original CMax. When both regularizers in [23] are combined (“Div. + Def.”), the runtime becomes even larger. Finally, our regularized approach has almost the same runtime as the original CMax, since its complexity is O(1), thus it is two to four times faster than competing methods.
 
-Figure 6 visualizes the accuracy and runtime of the methods (on DSEC data). Runtime is reported relative to the “No regularizer” case. It clearly shows that the proposed regularizer is the only effective approach against event collapse that does not compromise the speed of the CMax framework.
-
 [Table 3]
+
+Figure 6 visualizes the accuracy and runtime of the methods (on DSEC data). Runtime is reported relative to the “No regularizer” case. It clearly shows that the proposed regularizer is the only effective approach against event collapse that does not compromise the speed of the CMax framework.
 
 [Figure 6]
 </context>
@@ -146,7 +146,7 @@ Fig. 6: Runtime comparison for the DSEC experiment. Runtime is relative to that 
 The figure's image is attached. Describe it for someone searching for it: what kind of chart or picture it is; for a chart, its axes and units, the key values and trends; and the questions the figure answers. Take names and units from the caption and the context. At most four sentences.
 [image_url] <image images/page_6_chart_10.webp>
 
-=== Figure 7 (element 27) · chunk 39 · model vision-model ===
+=== Figure 7 (element 27) · chunk 35 · model vision-model ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 Section: 4 EXPERIMENTS > 4.5 Application: Time-to-contact
 Element: Figure 7

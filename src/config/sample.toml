@@ -128,6 +128,7 @@ vectors = ["body", "keywords", "paper"]
 # [enrichment.context]
 # model = "local"
 # window_chars = 6000                  # section text given; element targets: 1500
+# region_chars = 3200                  # section text one note covers
 
 # [enrichment.equations]
 # model = "local"

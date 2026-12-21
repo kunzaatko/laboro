@@ -43,11 +43,11 @@ PDF, tier and settings always give the same chunks.
   document and returned on hits as `references`, with the equation's LaTeX or
   the caption and its page.
 - **Figures and tables go where they are discussed.** A figure or table that
-  the text mentions in exactly one chunk belongs to that chunk, wherever the
-  layout put it: its point groups under that chunk and its description joins
-  that chunk's `element_descriptions`. The chunk of its caption or table moves
-  right after that chunk, under its headings. Mentions in captions and tables
-  do not count, and equations stay where they stand.
+  the text mentions in exactly one paragraph moves right after that paragraph,
+  wherever the layout put it, and joins its chunk when both fit `max_chars`
+  (else it starts the next chunk). Mentions in captions, tables and the
+  bibliography do not count; elements mentioned more than once or not at all,
+  and equations, stay where they stand.
 - **Bibliographies are flagged.** Reference lists are kept but marked, and
   search excludes them unless `include_bibliography` is set.
   `bibliography = "drop"` discards them instead.
@@ -136,8 +136,7 @@ must include the `description`; LaTeX alone embeds poorly (see
 [Benchmarks](benchmarks.md#element-points)), but a BM25 vector may index it.
 
 Every element point records the point ID of the chunk that holds it
-(`index.chunk_id`; the first chunk, for a table split across chunks; the
-mentioning chunk, for a figure or table mentioned in one chunk), so a
+(`index.chunk_id`; the first chunk, for a table split across chunks), so a
 search that matches it returns that chunk. Blocks without text (an equation
 MinerU returned only as an image, a captionless panel) make no element.
 
@@ -162,10 +161,17 @@ another a hosted vision model:
 
 | Target | The model writes | Used by |
 |---|---|---|
-| `context` | one or two sentences on where the chunk sits in the paper; the prompt gets the title, the heading path, up to `window_chars` (default 6,000) of the section and the chunk | chunk vectors with `enrichment` in their `context` |
+| `context` | one or two sentences on where a passage sits in the paper; the prompt gets the title, the heading path, up to `window_chars` (default 6,000) of the section and the passage | chunk vectors with `enrichment` in their `context` |
 | `equations` | per run of display equations: what the equations express and what each symbol means, in plain sentences | the equation's `description` part; chunk vectors with `element_descriptions` |
 | `figures` | per figure: the chart type, axes and units, key values and trends, and what the figure answers; from the figure's image when the model has `vision = true`, else from its caption | the figure's `description` part; chunk vectors with `element_descriptions` |
 | `tables` | per table: what it compares and its main finding | the table's `description` part; chunk vectors with `element_descriptions` |
+
+Context notes are written per region, not per chunk: each section is split at
+paragraph boundaries into the fewest near-equal passages of at most
+`region_chars` (default 3,200), and a chunk takes the note of the passage
+holding most of its text. Element windows are cut from the section's
+paragraphs too, so changing chunk sizes re-embeds but sends no enrichment
+request.
 
 The element targets get the title, the heading path, up to `window_chars`
 (default 1,500) of the section text around the element, in which the element

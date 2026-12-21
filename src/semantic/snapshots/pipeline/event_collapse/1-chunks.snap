@@ -2,7 +2,7 @@
 source: src/semantic/pipeline_snapshots.rs
 expression: "render_chunks(&chunks, &indexes[0])"
 ---
-58 chunks; target 1600 / max 3200 / min 300 chars; bibliography Flag; dropped: aside_text, footer, header, index, page_number
+53 chunks; target 1600 / max 3200 / min 300 chars; bibliography Flag; dropped: aside_text, footer, header, index, page_number
 
 === chunk 0 · pages 1 · 1172 chars ===
 headings: 
@@ -195,11 +195,10 @@ Since the first term is always 1 (i.e., is trivial), we focus on the second term
 
 $$\frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} = \frac {2 h _ {z}}{1 - t h _ {z}}.\tag{9}$$
 
-=== chunk 18 · pages 4 · 890 chars ===
+=== chunk 18 · pages 4 · 939 chars ===
 headings: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.1 Collapse-enabled warp with 1 DOF
-blocks: text, equation
+blocks: text, equation, chart
 elements: Equation (10) (element 11), Figure 4 (element 12)
-reference: Figure 4: Fig. 4: Regularizer R for the 1-DOF warp, (10).
 ---
 Finally, the total rate of change of the deformation along the observation time window is
 
@@ -207,21 +206,16 @@ $$\mathcal {R} \doteq \int_ {0} ^ {1} \frac {d | \mathrm{J} _ {t , t + \Delta t}
 
 The regularizer (10) is plotted in Figure 4. It solely depends on $\theta \equiv h_z$ and has computational complexity $O(1)$ In addition, it is developed from geometric principles, and it is interpretable: $h_{z} = 0$ (identity warp) gives $\mathcal{R} = 0;$ $h_{z}\in(0,1)$ (contraction; collapsing warp) gives large $\mathcal{R} > 0;$ and $h_{z}<0$ (expansion warp) gives $\mathcal{R}<0.$ Moreover, notice that R behaves like a barrier function, approaching infinity (i.e., large penalty) for values close to $\bar{h_{z}} = 1$ (maximum allowed contraction before events flip side with respect to the image center).
 
-=== chunk 19 · pages 4 · 47 chars ===
-headings: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.1 Collapse-enabled warp with 1 DOF
-blocks: chart
-elements: -
----
 Fig. 4: Regularizer R for the 1-DOF warp, (10).
 
-=== chunk 20 · pages 4 · 654 chars ===
+=== chunk 19 · pages 4 · 654 chars ===
 headings: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.2 Well-posed warp with 2 DOFs
 blocks: text
 elements: -
 ---
 The 2-DOF translational motion (feature flow) in image space is a well-posed warp, since collapse never happens because the motion lines are parallel. The warp is given by $\mathbf{W}(\mathbf{x},t;\boldsymbol{\theta}) = \mathbf{x} + (t - t_{\mathrm{ref}})\boldsymbol{\theta}$ with $\boldsymbol{\theta}\equiv(v_{x},v_{y})^{\top}$ , assuming constant velocity θ for all pixels. Translations do not change the area element, i.e., $\mathrm{J}_{t,t + \Delta t} = 1$ , hence $\mathcal{R}\equiv\int_{0}^{1}\frac{d|J|}{d\Delta t}=0.$ Since the resulting regularizer vanishes, it does not affect the landscape of the composite objective function (1), as expected.
 
-=== chunk 21 · pages 4 · 1485 chars ===
+=== chunk 20 · pages 4 · 1485 chars ===
 headings: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs
 blocks: text, equation
 elements: Equation (11) (element 13), Equation (12) (element 14), Equation (13) (element 15), Equation (14) (element 16)
@@ -246,7 +240,7 @@ The derivative of (13) at $\Delta t = 0$ is given by:
 
 $$\frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} = 3 \mathbf {x} ^ {h ^ {\top}} (t) \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3}.\tag{14}$$
 
-=== chunk 22 · pages 4 · 1347 chars ===
+=== chunk 21 · pages 4 · 1347 chars ===
 headings: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs
 blocks: text, equation
 elements: Equation (15) (element 17)
@@ -260,21 +254,21 @@ The integrals in (15) have units of absement. To obtain the regularizer R, we th
 
 Although 3-DOF rotations involve small deformations, their values (14) are considerably smaller than those of collapse-enabled warps like (6), and R does not affect the accuracy of the angular velocity estimation (as Section 4.4 will show). Also, pure rotations around the Z axis $\omega =$ $(0,0,\omega_{z})^{\top}$ do not change the area, as expected, resulting in $\mathcal{R}=0$
 
-=== chunk 23 · pages 5 · 665 chars ===
+=== chunk 22 · pages 5 · 665 chars ===
 headings: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.4 Collapse-enabled warp with 4 DOFs
 blocks: text
 elements: -
 ---
 The 1-DOF warp (Section 3.3.1) is a particular case of the 4- DOF warp in [24], [34], which approximates a freely-moving camera (6 DOFs) by means of a similarity transformation on the image plane. The scaling parameter $h_{z}$ of the similarity transformation controls the amount of zoom in/out, i.e., the amount of contraction/expansion of the warp. Hence, we use (10) to penalize the amount of contraction. A mathematical justification is given in Appendix A. Since the purpose of our regularizer is to discourage the collapse while allowing a small amount of natural collapse, we use $\mathcal{R} = \max (\alpha, -2\log |1 - h_z|) - \alpha.$ , with margin α = 1.
 
-=== chunk 24 · pages 5 · 493 chars ===
+=== chunk 23 · pages 5 · 493 chars ===
 headings: 4 EXPERIMENTS
 blocks: text
 elements: -
 ---
 We assess the performance of our regularizer by first showing its effectiveness on collapse-enabled warps, which naturally appear in driving sequences. Second, a runtime analysis proves that our proposal is faster than prior work. Finally, we also demonstrate the effect on rotational sequences, in order to show that the proposed regularizer does not harm well-posed warps. There is no need to test feature flow since we have proved analytically that the regularizer vanishes for such a warp.
 
-=== chunk 25 · pages 5 · 1080 chars ===
+=== chunk 24 · pages 5 · 1080 chars ===
 headings: 4 EXPERIMENTS > 4.1 Setup: Datasets and Evaluation Metrics > 4.1.1 Datasets
 blocks: text
 elements: -
@@ -283,14 +277,14 @@ The MVSEC dataset [43] is a standard dataset to evaluate various tasks, such as 
 
 The DSEC dataset [42] is another recent dataset of driving sequences. It includes more complex scenes (e.g., moving objects, higher dynamic range) with a higher resolution event camera (Prophesee Gen3, 640 × 480 pixels). Ground truth optical flow is computed as the motion field, using the scene depth from a LiDAR [44]. In total, we evaluate on 380 million events spanning 40 s from the zurich city 11 sequence.
 
-=== chunk 26 · pages 5, 6 · 568 chars ===
+=== chunk 25 · pages 5, 6 · 568 chars ===
 headings: 4 EXPERIMENTS > 4.1 Setup: Datasets and Evaluation Metrics > 4.1.1 Datasets
 blocks: text
 elements: -
 ---
 The ECD dataset [46] is widely used to assess camera ego-motion [8]–[11], [23], [27], [28], [47]. Each sequence provides events, frames, calibration information, and IMU data from a DAVIS240C camera (240 × 180 pixels [48]), as well as ground truth camera poses from a motion capture sys- tem (at 200Hz). We use boxes rotation and dynamic rotation sequences for 3-DOF rotational motion estimation, to consistently compare with previous work. In total, we evaluate on 43 million events (10 s) of the box sequence, and on 15 million events (11 s) of the dynamic sequence.
 
-=== chunk 27 · pages 6 · 590 chars ===
+=== chunk 26 · pages 6 · 590 chars ===
 headings: 4 EXPERIMENTS > 4.1 Setup: Datasets and Evaluation Metrics > 4.1.1 Datasets
 blocks: image
 elements: Figure 5 (element 18)
@@ -302,7 +296,7 @@ elements: Figure 5 (element 18)
 (e) Best IWE
 Fig. 5: Qualitative results. (a) Original events. (b)-(d) Results without regularization: 1-DOF motion results (MVSEC [43] and DSEC [42]) are trapped in global optima of event collapse, as shown in the IWEs (b). The regularizers in such collapse cases (c)-(d) are very large compared with the well-posed warp cases (boxes rot and dynamic rot rows). (e) Results with the proposed regularizer: it mitigates collapse for MVSEC and DSEC scenes while it does not harm the ECD scenes. Best viewed in the electronic version.
 
-=== chunk 28 · pages 6 · 936 chars ===
+=== chunk 27 · pages 6 · 936 chars ===
 headings: 4 EXPERIMENTS > 4.1 Setup: Datasets and Evaluation Metrics > 4.1.2 Metrics
 blocks: text
 elements: -
@@ -311,7 +305,7 @@ Optical flow accuracy (for MVSEC and DSEC experiments) is given by the Average E
 
 Rotational motion accuracy is assessed as the RMS error of angular velocity estimation, following previous works [24], [25], [27]. Angular velocity is assumed to be constant during the time window of events, and compared with the IMU’s gyroscope value (ground truth) at the midpoint: $(t_{1} + t_{N_{e}}) / 2$ . We also use the FWL metric to measure the IWE sharpness.
 
-=== chunk 29 · pages 6 · 690 chars ===
+=== chunk 28 · pages 6 · 690 chars ===
 headings: 4 EXPERIMENTS > 4.1 Setup: Datasets and Evaluation Metrics > 4.1.2 Metrics
 blocks: text
 elements: -
@@ -319,24 +313,14 @@ reference: Equation (1): \boldsymbol {\theta} ^ {*} = \underset {\boldsymbol {\t
 ---
 The estimation time window spans: dt = 4 grayscale frames (at ≈ 45Hz) in MVSEC (standard for MVSEC benchmark), 500k events for DSEC, and 30k events for ECD dataset, respectively. For runtime comparison we use a fixed number of events (30k for MVSEC and 500k for DSEC), because the runtime depends on the number of events (e.g., $O(N_{e} + N_{p}))$ . We set λ in (1) as follows: if the data term is the IWE variance, λ = 1.0 for MVSEC and ECD experiments, and λ = 5.0 for DSEC experiments; if the data term is the squared magnitude of the IWE gradient, λ = 0.2 for MVSEC and λ = 1.0 for DSEC experiments. The optimization algorithm is the Tree-Structured Parzen Estimator (TPE) sampler [50].
 
-=== chunk 30 · pages 6, 7 · 1464 chars ===
+=== chunk 29 · pages 5, 6, 7 · 2392 chars ===
 headings: 4 EXPERIMENTS > 4.2 Results on Collapse-Enabled Warps
-blocks: text
-elements: Table 1 (element 19), Table 2 (element 20)
-reference: Table 1: TABLE 1: Results on the MVSEC dataset [41]. The best values per column per group are in bold, and the second best are underlined. An asterisk in FWL indicates that event collapse occurred.
+blocks: text, table
+elements: Table 1 (element 19)
 reference: Table 2: TABLE 2: Results on the DSEC dataset [42]. Same notation as Table 1.
-reference: Figure 5: Fig. 5: Qualitative results. (a) Original events. (b)-(d) Results without regularization: 1-DOF motion results (MVSEC [43] and DSEC [42]) are trapped in global optima of event collapse, as shown in the IWEs (b). The regularizers in such collapse cases (c)-(d) are very large compared with the well-posed warp cases (boxes rot and dynamic rot rows). (e) Results with the proposed regularizer: it mitigates collapse for MVSEC and DSEC scenes while it does not harm the ECD scenes. Best viewed in the el
-reference: Equation (10): \mathcal {R} \doteq \int_ {0} ^ {1} \frac {d | \mathrm{J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} d t \stackrel {(9)} {=} - 2 \log | 1 - h _ {z} |.\tag{10}
 ---
 Tables 1 and 2 report the results of collapse-enabled warp experiments (1 and 4 DOFs) on MVSEC and DSEC, respectively. They report the flow AEE, NPE, and FWL for the two data terms: image variance and the squared magnitude of the IWE gradient (“Gradient Magnitude”). Throughout the experiments, both metrics are considerably high in the results of the original CMax (“No regularizer”) and whitening [24] methods. This indicates that the warp overfits to events (event collapse). On the other hand, our regularizer produces better AEE values and moderately higher FWL than 1. These results clearly show that our regularizer successfully discourages event overfitting while producing sharper IWEs than the identity warp. Our results are competitive with those by [23], and we do not find significant accuracy differences between them.
 
-Qualitative results are shown in Figure 5 (MVSEC and DSEC rows). Our regularizer (last column) provides the best IWEs, which reveal the sharp edges of the scene, while the IWEs without regularizer produce event collapse (second column). Although R in (10) is a scalar, we visualize it as an image to compare it with the area deformation map from [23]. Notice that the area deformation map [23] shows collapse only at pixels with warped events, while our regularizer provides dense maps (even in pixels with no events, corresponding to homogeneous brightness regions) because it is purely geometric, based on the motion parameters.
-
-=== chunk 31 · pages 5 · 1558 chars ===
-headings: 4 EXPERIMENTS > 4.2 Results on Collapse-Enabled Warps
-blocks: table
-elements: -
----
 TABLE 1: Results on the MVSEC dataset [41]. The best values per column per group are in bold, and the second best are underlined. An asterisk in FWL indicates that event collapse occurred.
 |  |  | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ | AEE ↓ | 3PE ↓ | 10PE ↓ | 20PE ↓ | FWL ↑ |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -354,10 +338,10 @@ TABLE 1: Results on the MVSEC dataset [41]. The best values per column per group
 |  | Div. + Def. [23] | 5.14 | 65.61 | 10.75 | 0.38 | 1.16 | 5.41 | 66.01 | 13.19 | 0.54 | 1.14 |
 |  | Ours | 4.36 | 58.63 | 6.56 | 0.16 | 1.15 | 4.30 | 54.27 | 5.61 | 0.31 | 1.17 |
 
-=== chunk 32 · pages 5 · 1461 chars ===
+=== chunk 30 · pages 5 · 1461 chars ===
 headings: 4 EXPERIMENTS > 4.2 Results on Collapse-Enabled Warps
 blocks: table
-elements: -
+elements: Table 2 (element 20)
 reference: Table 1: TABLE 1: Results on the MVSEC dataset [41]. The best values per column per group are in bold, and the second best are underlined. An asterisk in FWL indicates that event collapse occurred.
 ---
 TABLE 2: Results on the DSEC dataset [42]. Same notation as Table 1.
@@ -377,22 +361,22 @@ TABLE 2: Results on the DSEC dataset [42]. Same notation as Table 1.
 |  | Div. + Def. [23] | 10.06 | 90.65 | 40.61 | 8.58 | 1.26 | 10.39 | 91.02 | 41.81 | 9.40 | 1.23 |
 |  | Ours | 11.51 | 91.50 | 42.29 | 11.05 | 1.30 | 9.55 | 88.94 | 35.96 | 7.74 | 1.31 |
 
-=== chunk 33 · pages 7 · 1120 chars ===
-headings: 4 EXPERIMENTS > 4.3 Runtime Comparison
+=== chunk 31 · pages 7 · 630 chars ===
+headings: 4 EXPERIMENTS > 4.2 Results on Collapse-Enabled Warps
 blocks: text
+elements: -
+reference: Figure 5: Fig. 5: Qualitative results. (a) Original events. (b)-(d) Results without regularization: 1-DOF motion results (MVSEC [43] and DSEC [42]) are trapped in global optima of event collapse, as shown in the IWEs (b). The regularizers in such collapse cases (c)-(d) are very large compared with the well-posed warp cases (boxes rot and dynamic rot rows). (e) Results with the proposed regularizer: it mitigates collapse for MVSEC and DSEC scenes while it does not harm the ECD scenes. Best viewed in the el
+reference: Equation (10): \mathcal {R} \doteq \int_ {0} ^ {1} \frac {d | \mathrm{J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} d t \stackrel {(9)} {=} - 2 \log | 1 - h _ {z} |.\tag{10}
+---
+Qualitative results are shown in Figure 5 (MVSEC and DSEC rows). Our regularizer (last column) provides the best IWEs, which reveal the sharp edges of the scene, while the IWEs without regularizer produce event collapse (second column). Although R in (10) is a scalar, we visualize it as an image to compare it with the area deformation map from [23]. Notice that the area deformation map [23] shows collapse only at pixels with warped events, while our regularizer provides dense maps (even in pixels with no events, corresponding to homogeneous brightness regions) because it is purely geometric, based on the motion parameters.
+
+=== chunk 32 · pages 7 · 1743 chars ===
+headings: 4 EXPERIMENTS > 4.3 Runtime Comparison
+blocks: text, table, chart
 elements: Table 3 (element 21), Figure 6 (element 22)
-reference: Table 3: TABLE 3: Comparison of runtime (in milliseconds), averaged over 400 trials. MVSEC: 30k events. DSEC: 500k events.
-reference: Figure 6: Fig. 6: Runtime comparison for the DSEC experiment. Runtime is relative to that of the original CMax (“No regularizer”). Our method has desirable properties: small AEE and runtime.
 ---
 Table 3 reports the runtime comparison of the methods, notably with respect to the original CMax (“No regularizer”). We use Python (3.9.12) on a CPU (Mac M1 2020, 8 Cores), and average the runtime over 400 trials. The whitening technique [24] is slower than the original CMax (“No regularizer”). The runtime difference is due to an extra SVD step on the events, which is more noticeable (2× slower) in the DSEC dataset than in MVSEC because it uses more events. The “Deformation” regularizer in [23] is also two to three times slower than the original CMax. When both regularizers in [23] are combined (“Div. + Def.”), the runtime becomes even larger. Finally, our regularized approach has almost the same runtime as the original CMax, since its complexity is O(1), thus it is two to four times faster than competing methods.
 
-Figure 6 visualizes the accuracy and runtime of the methods (on DSEC data). Runtime is reported relative to the “No regularizer” case. It clearly shows that the proposed regularizer is the only effective approach against event collapse that does not compromise the speed of the CMax framework.
-
-=== chunk 34 · pages 7 · 439 chars ===
-headings: 4 EXPERIMENTS > 4.3 Runtime Comparison
-blocks: table
-elements: -
----
 TABLE 3: Comparison of runtime (in milliseconds), averaged over 400 trials. MVSEC: 30k events. DSEC: 500k events.
 |  | Var. | Grad. | Var. | Grad. |
 | --- | --- | --- | --- | --- |
@@ -403,27 +387,18 @@ TABLE 3: Comparison of runtime (in milliseconds), averaged over 400 trials. MVSE
 | Div. + Def. [23] | 32.4 | 31.6 | 505.0 | 506.1 |
 | Ours | 7.4 | 8.0 | 111.4 | 113.5 |
 
-=== chunk 35 · pages 7 · 180 chars ===
-headings: 4 EXPERIMENTS > 4.3 Runtime Comparison
-blocks: chart
-elements: -
----
+Figure 6 visualizes the accuracy and runtime of the methods (on DSEC data). Runtime is reported relative to the “No regularizer” case. It clearly shows that the proposed regularizer is the only effective approach against event collapse that does not compromise the speed of the CMax framework.
+
 Fig. 6: Runtime comparison for the DSEC experiment. Runtime is relative to that of the original CMax (“No regularizer”). Our method has desirable properties: small AEE and runtime.
 
-=== chunk 36 · pages 7 · 673 chars ===
+=== chunk 33 · pages 7 · 1062 chars ===
 headings: 4 EXPERIMENTS > 4.4 Results on Well-Posed Warps
-blocks: text
+blocks: text, table
 elements: Table 4 (element 23)
-reference: Table 4: TABLE 4: Results on ECD dataset [46].
 reference: Figure 5: Fig. 5: Qualitative results. (a) Original events. (b)-(d) Results without regularization: 1-DOF motion results (MVSEC [43] and DSEC [42]) are trapped in global optima of event collapse, as shown in the IWEs (b). The regularizers in such collapse cases (c)-(d) are very large compared with the well-posed warp cases (boxes rot and dynamic rot rows). (e) Results with the proposed regularizer: it mitigates collapse for MVSEC and DSEC scenes while it does not harm the ECD scenes. Best viewed in the el
 ---
 To confirm that the proposed regularizer does not harm well-posed warps (e.g., 3-DOF rotational motion), we report results on the ECD dataset in Table 4. We use the variance as data fidelity and the Adam optimizer. In both rotational sequences, the results of “No regularizer” and ours produce very similar RMS and FWL values. This is because R values are small and do not affect the landscape of the objective function. As qualitatively shown in Figure 5, for the 3 DOF experiments the absolute values of $\mathcal{R}_{\mathbf{x}(0)}$ are approximately less than 0.1, while for the collapse-enabled warps they are larger than 10 (i.e., two orders of magnitude difference).
 
-=== chunk 37 · pages 7 · 387 chars ===
-headings: 4 EXPERIMENTS > 4.4 Results on Well-Posed Warps
-blocks: table
-elements: -
----
 TABLE 4: Results on ECD dataset [46].
 |  | RMS ↓ | FWL ↑ | RMS ↓ | FWL ↑ |
 | --- | --- | --- | --- | --- |
@@ -434,7 +409,7 @@ TABLE 4: Results on ECD dataset [46].
 | Div. + Def. [23] | 6.885 | 1.562 | 4.822 | 1.420 |
 | Ours | 6.877 | 1.562 | 4.822 | 1.420 |
 
-=== chunk 38 · pages 7 · 1039 chars ===
+=== chunk 34 · pages 7 · 1039 chars ===
 headings: 4 EXPERIMENTS > 4.5 Application: Time-to-contact
 blocks: text, equation
 elements: Equation (element 24), Equation (17) (element 25)
@@ -449,12 +424,11 @@ which can be used to warp events:
 
 $$\mathbf {x} _ {k} ^ {\prime} = \mathbf {x} _ {k} - \mathbf {v} (\mathbf {x}) t _ {k}.\tag{17}$$
 
-=== chunk 39 · pages 7, 8 · 1165 chars ===
+=== chunk 35 · pages 7, 8 · 1378 chars ===
 headings: 4 EXPERIMENTS > 4.5 Application: Time-to-contact
-blocks: text, equation
+blocks: text, equation, image
 elements: Equation (18) (element 26), Figure 7 (element 27)
 reference: Equation (17): \mathbf {x} _ {k} ^ {\prime} = \mathbf {x} _ {k} - \mathbf {v} (\mathbf {x}) t _ {k}.\tag{17}
-reference: Figure 7: Fig. 7: Time to Contact application example. The parametrization with $h_{z}$ in the 1-DOF warp can be used to approximate the TTC for the dominant depth of the scene represented by the events (e.g., the trees).
 ---
 Assuming a vehicle with body-frame velocity $v_{z}$ i.e., $\mathbf{V}\equiv(0,0,\stackrel{\circ}{v_{z}})^{\top},\boldsymbol{\omega}\equiv(0,0,0)^{\top}$ , the motion field (16) becomes $\mathbf{v}(\mathbf{x}) = (v_{z} / Z(\mathbf{x}))\mathbf{x},$ and substituting in (17) gives $\mathbf{x}_{k}^{\prime} = (1 - v_{z} / Z(\mathbf{x}))t_{k}$ . Comparing this expression to (6), and assuming $Z(\mathbf{x})$ is spatially invariant, we identify
 
@@ -464,14 +438,9 @@ i.e., the parameter $h_{z}$ is inverse of the time-to-contact or time-to-collisi
 
 Figure 7 shows two examples of TTC from the MVSEC dataset. It is remarkable that this 1-DOF warp model can be related to the popular concept in ADAS, and our regularizer plays an important role toward real-time computation of TTC given its runtime. Also note that (18) establishes a relation between TTC, vehicle speed and scene depth, and that the TTC can be used to estimate the scene depth given the vehicle speed, or vice versa, the vehicle speed given the scene depth. We hope this connection helps future implementation of event-camera application in collision avoidance systems.
 
-=== chunk 40 · pages 8 · 211 chars ===
-headings: 4 EXPERIMENTS > 4.5 Application: Time-to-contact
-blocks: image
-elements: -
----
 Fig. 7: Time to Contact application example. The parametrization with $h_{z}$ in the 1-DOF warp can be used to approximate the TTC for the dominant depth of the scene represented by the events (e.g., the trees).
 
-=== chunk 41 · pages 8 · 1355 chars ===
+=== chunk 36 · pages 8 · 1355 chars ===
 headings: 5 LIMITATIONS
 blocks: text
 elements: -
@@ -482,21 +451,21 @@ While we have obtained formulas to measure the rate of change of area deformatio
 
 Our current implementation of the regularized CMax framework is not real time. This is especially relevant as the spatial resolution of event cameras increases (VGA size [42] and 1Mpixel event cameras [2]), which also increases the number of events to be processed. Therefore, in the future it will be important to speed up the method (both the data fidelity term and the regularizer) to enable interactive applications.
 
-=== chunk 42 · pages 8 · 515 chars ===
+=== chunk 37 · pages 8 · 515 chars ===
 headings: 5 LIMITATIONS
 blocks: text
 elements: -
 ---
 Finally, while in the time-to-contact application (Section 4.5) we established the connection between scene depth and vehicle speed, the example warp is 1-DOF (assumes a single depth for the whole scene), which may be an oversimplification. The warp does not consider where events happen from a user perspective (e.g., on the road or on the side of the road). A more elaborate model would consider the location of the events and decide whether there will be an actual contact along the predicted vehicle trajectory.
 
-=== chunk 43 · pages 8 · 809 chars ===
+=== chunk 38 · pages 8 · 809 chars ===
 headings: 6 CONCLUSION
 blocks: text
 elements: -
 ---
 We proposed a novel regularizer to mitigate event collapse in the CMax framework, based on aggregating differential deformations of the motion field. The experimental results show its efficacy, achieving on-par state-of-the-art accuracy in low-DOF motion estimation problems. Furthermore, the proposed regularizer is the only effective approach to date against event collapse that does not compromise the runtime of the CMax framework. Since the low-DOF motion estimation forms a foundation of more complex motion models, it would be important to analyze more complex warps, such as dense optical flow, to alleviate event collapse effectively and efficiently. We hope this work encourages future research towards this paramount application of the CMax framework that leverages the advantages of event cameras.
 
-=== chunk 44 · pages 8 · 1166 chars ===
+=== chunk 39 · pages 8 · 1166 chars ===
 headings: APPENDIX A
 blocks: text, equation
 elements: Equation (19) (element 28), Equation (20) (element 29), Equation (21) (element 30), Equation (22) (element 31)
@@ -521,7 +490,7 @@ where $\mathbf{e}_3 = (0,0,1)^\top ,\mathbf{x}^h (t) = (x(t),y(t),1)^{\top}$
 
 The 8-DOF motion admits several particular cases.
 
-=== chunk 45 · pages 8 · 720 chars ===
+=== chunk 40 · pages 8 · 720 chars ===
 headings: APPENDIX A > A.1 Rotational Camera Motion
 blocks: text, equation
 elements: Equation (23) (element 32)
@@ -533,7 +502,7 @@ $$\det \bigl (\mathrm{J} _ {t, t + \Delta t} \bigr) = \frac {1}{(\mathbf {e} _ {
 
 which is (13).
 
-=== chunk 46 · pages 8, 9 · 967 chars ===
+=== chunk 41 · pages 8, 9 · 967 chars ===
 headings: APPENDIX A > A.1 Rotational Camera Motion
 blocks: text, equation
 elements: Equation (24) (element 33), Equation (25) (element 34)
@@ -546,7 +515,7 @@ because
 
 $$\begin{array}{r l} \frac {d}{d \Delta t} \mathbf {r} _ {3} (\boldsymbol {\omega} \Delta t) & = \frac {d}{d \Delta t} \mathbb {R} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {e} _ {3} \\ & \approx \frac {d}{d \Delta t} \big (\mathrm{Id} - (\boldsymbol {\omega} \Delta t) ^ {\wedge} \big) \mathbf {e} _ {3} \\ & = - \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3} \\ & = (- \omega_ {y}, \omega_ {x}, 0) ^ {\top}. \end{array}\tag{25}$$
 
-=== chunk 47 · pages 9 · 1403 chars ===
+=== chunk 42 · pages 9 · 1403 chars ===
 headings: APPENDIX A > A.2 Similarity Transformation on the Image Plane, Sim(2)
 blocks: text, equation
 elements: Equation (26) (element 35), Equation (27) (element 36)
@@ -561,7 +530,7 @@ Using (21) it gives $\mathrm{H}_{t,t + \Delta t} = \mathrm{H}^{S}(t + \Delta t;\
 
 $$\begin{array}{l} | \mathrm{J} _ {t, t + \Delta t} | = \left| \det \big (\mathrm{H} ^ {S} (t + \Delta t; \boldsymbol {\theta})   (\mathrm{H} ^ {S}) ^ {- 1} (t; \boldsymbol {\theta}) \big) \right| \\ = \left| \frac {\det \big (\mathrm{H} ^ {S} (t + \Delta t ; \boldsymbol {\theta}) \big)}{\det \big (\mathrm{H} ^ {S} (t ; \boldsymbol {\theta}) \big)} \right| \\ = \left(\frac {\beta (t + \Delta t ; s)}{\beta (t ; s)}\right) ^ {2}. \end{array}\tag{27}$$
 
-=== chunk 48 · pages 9 · 625 chars ===
+=== chunk 43 · pages 9 · 625 chars ===
 headings: APPENDIX A > A.2 Similarity Transformation on the Image Plane, Sim(2)
 blocks: text
 elements: -
@@ -571,7 +540,7 @@ Two intuitive remarks about (27): (i) it only depends on the scaling DOF (i.e., 
 
 The 4-DOF transformation in [34] has a similar geometric meaning but a different parametrization. Hence, we use the above result and penalize collapse by means of the corresponding scaling parameter in [34].
 
-=== chunk 49 · pages 9 · 1141 chars ===
+=== chunk 44 · pages 9 · 1141 chars ===
 headings: APPENDIX A > A.3 Affine Transformation on the Image Plane, Aff(2)
 blocks: text, equation
 elements: Equation (28) (element 37), Equation (29) (element 38)
@@ -589,14 +558,14 @@ $$\begin{array}{c} | \mathrm{J} _ {t, t + \Delta t} | = \left| \det \bigl (\math
 
 Notice that the $2 \times 2$ matrix A includes not only a scaling parameter but also a shear, which affects the area deformation.
 
-=== chunk 50 · pages 9 · 336 chars ===
+=== chunk 45 · pages 9 · 336 chars ===
 headings: APPENDIX A > ACKNOWLEDGMENTS
 blocks: text
 elements: -
 ---
 This research was funded by the German Academic Exchange Service (DAAD), Research Grant-Bi-nationally Supervised Doctoral Degrees/Cotutelle, 2021/22 (57552338) and the Deutsche Forschungsgemeinschaft (DFG, German Research Foundation) under Germany’s Excellence Strategy – EXC 2002/1 “Science of Intelligence” – project number 390523135.
 
-=== chunk 51 · pages 9 · 1506 chars ===
+=== chunk 46 · pages 9 · 1506 chars ===
 headings: APPENDIX A > REFERENCES
 blocks: ref_text
 bibliography: yes
@@ -614,7 +583,7 @@ elements: -
 
 [6] S. Zhong, Y. Zhang, H. Zheng, F. Yu, and R. Zhao, “Spikebased spatiotemporal processing enabled by oscillation neuron for energy-efficient artificial sensory systems,” Adv. Intell. Syst., p. 2200076, 2022.
 
-=== chunk 52 · pages 9 · 1521 chars ===
+=== chunk 47 · pages 9 · 1521 chars ===
 headings: APPENDIX A > REFERENCES
 blocks: ref_text
 bibliography: yes
@@ -636,7 +605,7 @@ elements: -
 
 [14] A. Z. Zhu, L. Yuan, K. Chaney, and K. Daniilidis, “Unsupervised event-based learning of optical flow, depth, and egomotion,” in IEEE Conf. Comput. Vis. Pattern Recog. (CVPR), 2019, pp. 989–997.
 
-=== chunk 53 · pages 9, 10 · 1558 chars ===
+=== chunk 48 · pages 9, 10 · 1558 chars ===
 headings: APPENDIX A > REFERENCES
 blocks: ref_text
 bibliography: yes
@@ -658,7 +627,7 @@ elements: -
 
 [22] G. Gallego, H. Rebecq, and D. Scaramuzza, “A unifying contrast maximization framework for event cameras, with applications to motion, depth, and optical flow estimation,” in IEEE Conf. Comput. Vis. Pattern Recog. (CVPR), 2018, pp. 3867–3876.
 
-=== chunk 54 · pages 10 · 1490 chars ===
+=== chunk 49 · pages 10 · 1490 chars ===
 headings: APPENDIX A > REFERENCES
 blocks: ref_text
 bibliography: yes
@@ -680,7 +649,7 @@ elements: -
 
 [30] A. Z. Zhu, N. Atanasov, and K. Daniilidis, “Event-based feature tracking with probabilistic data association,” in IEEE Int. Conf. Robot. Autom. (ICRA), 2017, pp. 4465–4470.
 
-=== chunk 55 · pages 10 · 1581 chars ===
+=== chunk 50 · pages 10 · 1581 chars ===
 headings: APPENDIX A > REFERENCES
 blocks: ref_text
 bibliography: yes
@@ -704,7 +673,7 @@ elements: -
 
 [39] T. D. Barfoot, State Estimation for Robotics - A Matrix Lie Group Approach. Cambridge University Press, 2015.
 
-=== chunk 56 · pages 10 · 1436 chars ===
+=== chunk 51 · pages 10 · 1436 chars ===
 headings: APPENDIX A > REFERENCES
 blocks: ref_text
 bibliography: yes
@@ -724,7 +693,7 @@ elements: -
 
 [46] E. Mueggler, H. Rebecq, G. Gallego, T. Delbruck, and D. Scaramuzza, “The event-camera dataset and simulator: Event-based data for pose estimation, visual odometry, and SLAM,” Int. J. Robot. Research, vol. 36, no. 2, pp. 142–149, 2017.
 
-=== chunk 57 · pages 10 · 1134 chars ===
+=== chunk 52 · pages 10 · 1134 chars ===
 headings: APPENDIX A > REFERENCES
 blocks: ref_text
 bibliography: yes

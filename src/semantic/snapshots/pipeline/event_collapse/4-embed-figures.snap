@@ -28,7 +28,7 @@ Fig. 4: Regularizer R for the 1-DOF warp, (10).
 
 [stub description of Figure 4 (element 12)]
 
-=== Figure 5 (element 18) · chunk 27 ===
+=== Figure 5 (element 18) · chunk 26 ===
 A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 4 EXPERIMENTS > 4.1 Setup: Datasets and Evaluation Metrics > 4.1.1 Datasets
 
@@ -41,7 +41,7 @@ Fig. 5: Qualitative results. (a) Original events. (b)-(d) Results without regula
 
 [stub description of Figure 5 (element 18)]
 
-=== Figure 6 (element 22) · chunk 33 ===
+=== Figure 6 (element 22) · chunk 32 ===
 A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 4 EXPERIMENTS > 4.3 Runtime Comparison
 
@@ -49,7 +49,7 @@ Fig. 6: Runtime comparison for the DSEC experiment. Runtime is relative to that 
 
 [stub description of Figure 6 (element 22)]
 
-=== Figure 7 (element 27) · chunk 39 ===
+=== Figure 7 (element 27) · chunk 35 ===
 A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 4 EXPERIMENTS > 4.5 Application: Time-to-contact
 

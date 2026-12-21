@@ -4,7 +4,7 @@ expression: text
 ---
 table level, dense, embedded by [embeddings.qwen3] (model qwen3-embedding:0.6b, document prefix ""); 4 points
 
-=== Table 1 (element 19) · chunk 30 ===
+=== Table 1 (element 19) · chunk 29 ===
 A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 4 EXPERIMENTS > 4.2 Results on Collapse-Enabled Warps
 
@@ -50,7 +50,7 @@ TABLE 2: Results on the DSEC dataset [42]. Same notation as Table 1.
 
 [stub description of Table 2 (element 20)]
 
-=== Table 3 (element 21) · chunk 33 ===
+=== Table 3 (element 21) · chunk 32 ===
 A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 4 EXPERIMENTS > 4.3 Runtime Comparison
 
@@ -66,7 +66,7 @@ TABLE 3: Comparison of runtime (in milliseconds), averaged over 400 trials. MVSE
 
 [stub description of Table 3 (element 21)]
 
-=== Table 4 (element 23) · chunk 36 ===
+=== Table 4 (element 23) · chunk 33 ===
 A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 4 EXPERIMENTS > 4.4 Results on Well-Posed Warps
 

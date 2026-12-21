@@ -8,7 +8,8 @@ vectors: body, keywords
 {
   "chunk": {
     "block_types": [
-      "text"
+      "text",
+      "image"
     ],
     "boxes": [
       {
@@ -22,6 +23,24 @@ vectors: body, keywords
       },
       {
         "bbox": [
+          0.155,
+          0.599,
+          0.935,
+          0.856
+        ],
+        "page": 3
+      },
+      {
+        "bbox": [
+          0.151,
+          0.865,
+          0.907,
+          0.898
+        ],
+        "page": 3
+      },
+      {
+        "bbox": [
           0.321,
           0.37,
           0.939,
@@ -30,32 +49,27 @@ vectors: body, keywords
         "page": 3
       }
     ],
-    "count": 58,
+    "count": 54,
     "element_descriptions": [
       "Figure 1: [stub description of Figure 1 (element 0)]"
     ],
-    "enrichment": "[stub context note for chunk 7]",
+    "enrichment": "[stub context note for the region at chunk 7]",
     "heading_path": [
       "2 Theory of structured illumination microscopy"
+    ],
+    "images": [
+      "images/page_2_image_8.jpg"
     ],
     "ordinal": 7,
     "pages": [
       3
     ],
     "producer_version": "4.4.6",
-    "references": [
-      {
-        "kind": "figure",
-        "label": "1",
-        "page": 3,
-        "text": "Fig 1. Exemplary illumination patterns created in 3 different orientations $\\theta_{1}=0^{\\circ},\\theta_{2}=120^{\\circ},\\theta_{3}=60^{\\circ}$ with the same phase value of $\\varphi = 120^{\\circ}$ [https://doi.org/10.1371/journal.pone.0273990.g001](https://doi.org/10.1371/journal.pone.0273990.g001)"
-      }
-    ],
-    "text": "SIM is a microscopic super-resolution imaging modality employing spatially modulated illumination patterns and post-processing for obtaining images with a resolution exceeding the diffraction limit. In conventional SIM, the illumination pattern at the focal plane of the sample consists of a sinusoidal stripe pattern with a high spatial frequency, a well-defined phase and orientation. As an example, Fig 1 shows illumination patterns created in 3 different orientations with the same phase value (the illumination patterns created for all 9 images can be found in S4 Fig in S1 File).\n\nSpatial modulation of the illumination pattern results in shift in the overall frequency spectrum of the image obtained from the sample. This shift enables the detection of high spatial frequency components which are otherwise undetectable due to the diffraction limit set forth by the microscope objective. In SIM, a single high resolution image is created by running the image reconstruction algorithm with the obtained raw images under all illumination patterns."
+    "text": "SIM is a microscopic super-resolution imaging modality employing spatially modulated illumination patterns and post-processing for obtaining images with a resolution exceeding the diffraction limit. In conventional SIM, the illumination pattern at the focal plane of the sample consists of a sinusoidal stripe pattern with a high spatial frequency, a well-defined phase and orientation. As an example, Fig 1 shows illumination patterns created in 3 different orientations with the same phase value (the illumination patterns created for all 9 images can be found in S4 Fig in S1 File).\n\nFig 1. Exemplary illumination patterns created in 3 different orientations $\\theta_{1}=0^{\\circ},\\theta_{2}=120^{\\circ},\\theta_{3}=60^{\\circ}$ with the same phase value of $\\varphi = 120^{\\circ}$ [https://doi.org/10.1371/journal.pone.0273990.g001](https://doi.org/10.1371/journal.pone.0273990.g001)\n\nSpatial modulation of the illumination pattern results in shift in the overall frequency spectrum of the image obtained from the sample. This shift enables the detection of high spatial frequency components which are otherwise undetectable due to the diffraction limit set forth by the microscope objective. In SIM, a single high resolution image is created by running the image reconstruction algorithm with the obtained raw images under all illumination patterns."
   },
   "index": {
     "chunk_id": "904b4ca5-b8a0-5f13-a1da-2724b1ea40f4",
-    "chunker_version": "7",
+    "chunker_version": "8",
     "fingerprint": "<fingerprint>",
     "indexed_at": "<indexed_at>",
     "level": "chunk",
@@ -138,7 +152,7 @@ vectors: figure_images, figures
   },
   "index": {
     "chunk_id": "904b4ca5-b8a0-5f13-a1da-2724b1ea40f4",
-    "chunker_version": "7",
+    "chunker_version": "8",
     "fingerprint": "<fingerprint>",
     "indexed_at": "<indexed_at>",
     "level": "figure",

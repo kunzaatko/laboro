@@ -92,45 +92,45 @@ mention: Although R in (10) is a scalar, we visualize it as an image to compare 
 === element 12 · Figure 4 · chunk 18 · page 4 ===
 headings: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.1 Collapse-enabled warp with 1 DOF
 image: images/page_3_chart_1.webp
-preceding: 
+preceding: $\mathcal{R} > 0;$ and $h_{z}<0$ (expansion warp) gives $\mathcal{R}<0.$ Moreover, notice that R behaves like a barrier function, approaching infinity (i.e., large penalty) for values close to $\bar{h_{z}} = 1$ (maximum allowed contraction before events flip side with respect to the image center).
 mention: The regularizer (10) is plotted in Figure 4.
 ---
 Fig. 4: Regularizer R for the 1-DOF warp, (10).
 
-=== element 13 · Equation (11) · chunk 21 · page 4 ===
+=== element 13 · Equation (11) · chunk 20 · page 4 ===
 headings: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs
 preceding: In calibrated homogeneous coordinates $\mathbf{x}^{h}$ , the point trajectories are described by [22]:
 ---
 \mathbf {x} ^ {h} (t) \sim \mathrm{R} (\boldsymbol {\omega} t)   \mathbf {x} ^ {h} (0),\tag{11}
 
-=== element 14 · Equation (12) · chunk 21 · page 4 ===
+=== element 14 · Equation (12) · chunk 20 · page 4 ===
 headings: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs
 preceding: The incremental rotation between t and $t + \Delta t$ yields
 ---
 \mathbf {x} ^ {h} (t + \Delta t) \sim \mathrm{R} (\omega \Delta t) \mathbf {x} ^ {h} (t).\tag{12}
 
-=== element 15 · Equation (13) · chunk 21 · page 4 ===
+=== element 15 · Equation (13) · chunk 20 · page 4 ===
 headings: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs
 preceding: Hence, the area element at x(t) deforms according to:
 mention: The derivative of (13) at $\Delta t = 0$ is given by:
 ---
 \det \bigg (\frac {d \mathbf {x} (t + \Delta t)}{d \mathbf {x} (t)} \bigg) = \left(\mathbf {r} _ {3} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h} (t)\right) ^ {- 3},\tag{13}
 
-=== element 16 · Equation (14) · chunk 21 · page 4 ===
+=== element 16 · Equation (14) · chunk 20 · page 4 ===
 headings: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs
 preceding: The derivative of (13) at $\Delta t = 0$ is given by:
 mention: Finally, the integral of (14) over the point trajectory (parametrized by the initial point x(0)) is given by:
 ---
 \frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} = 3 \mathbf {x} ^ {h ^ {\top}} (t) \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3}.\tag{14}
 
-=== element 17 · Equation (15) · chunk 22 · page 4 ===
+=== element 17 · Equation (15) · chunk 21 · page 4 ===
 headings: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs
 preceding: Finally, the integral of (14) over the point trajectory (parametrized by the initial point x(0)) is given by:
 mention: The integrals in (15) have units of absement. To obtain the regularizer R, we threshold $\mathcal{R}_{\mathbf{x}(0)}$ at −0.2 and compute its mean, which allows small amounts of natural deformation caused by rotation.
 ---
 \begin{array}{l} \mathcal {R} _ {\mathbf {x} (0)} = \int_ {0} ^ {1} \frac {d | \mathrm{J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t = 0} d t \\ \qquad = 3 \omega_ {x} \int_ {0} ^ {1} y (t) d t - 3 \omega_ {y} \int_ {0} ^ {1} x (t) d t. \end{array}\tag{15}
 
-=== element 18 · Figure 5 · chunk 27 · page 6 ===
+=== element 18 · Figure 5 · chunk 26 · page 6 ===
 headings: 4 EXPERIMENTS > 4.1 Setup: Datasets and Evaluation Metrics > 4.1.1 Datasets
 image: images/page_5_image_4.webp
 preceding: 
@@ -144,10 +144,10 @@ mention: As qualitatively shown in Figure 5, for the 3 DOF experiments the absol
 (e) Best IWE
 Fig. 5: Qualitative results. (a) Original events. (b)-(d) Results without regularization: 1-DOF motion results (MVSEC [43] and DSEC [42]) are trapped in global optima of event collapse, as shown in the IWEs (b). The regularizers in such collapse cases (c)-(d) are very large compared with the well-posed warp cases (boxes rot and dynamic rot rows). (e) Results with the proposed regularizer: it mitigates collapse for MVSEC and DSEC scenes while it does not harm the ECD scenes. Best viewed in the electronic version.
 
-=== element 19 · Table 1 · chunk 30 · page 5 ===
+=== element 19 · Table 1 · chunk 29 · page 5 ===
 headings: 4 EXPERIMENTS > 4.2 Results on Collapse-Enabled Warps
 image: images/page_4_table_2.webp
-preceding: 
+preceding: Our results are competitive with those by [23], and we do not find significant accuracy differences between them.
 mention: Tables 1 and 2 report the results of collapse-enabled warp experiments (1 and 4 DOFs) on MVSEC and DSEC, respectively. They report the flow AEE, NPE, and FWL for the two data terms: image variance and the squared magnitude of the IWE gradient (“Gradient Magnitude”).
 ---
 TABLE 1: Results on the MVSEC dataset [41]. The best values per column per group are in bold, and the second best are underlined. An asterisk in FWL indicates that event collapse occurred.
@@ -190,10 +190,10 @@ TABLE 2: Results on the DSEC dataset [42]. Same notation as Table 1.
 |  | Div. + Def. [23] | 10.06 | 90.65 | 40.61 | 8.58 | 1.26 | 10.39 | 91.02 | 41.81 | 9.40 | 1.23 |
 |  | Ours | 11.51 | 91.50 | 42.29 | 11.05 | 1.30 | 9.55 | 88.94 | 35.96 | 7.74 | 1.31 |
 
-=== element 21 · Table 3 · chunk 33 · page 7 ===
+=== element 21 · Table 3 · chunk 32 · page 7 ===
 headings: 4 EXPERIMENTS > 4.3 Runtime Comparison
 image: images/page_6_table_2.webp
-preceding: 
+preceding: Finally, our regularized approach has almost the same runtime as the original CMax, since its complexity is O(1), thus it is two to four times faster than competing methods.
 mention: Table 3 reports the runtime comparison of the methods, notably with respect to the original CMax (“No regularizer”). We use Python (3.9.12) on a CPU (Mac M1 2020, 8 Cores), and average the runtime over 400 trials.
 ---
 TABLE 3: Comparison of runtime (in milliseconds), averaged over 400 trials. MVSEC: 30k events. DSEC: 500k events.
@@ -206,18 +206,18 @@ TABLE 3: Comparison of runtime (in milliseconds), averaged over 400 trials. MVSE
 | Div. + Def. [23] | 32.4 | 31.6 | 505.0 | 506.1 |
 | Ours | 7.4 | 8.0 | 111.4 | 113.5 |
 
-=== element 22 · Figure 6 · chunk 33 · page 7 ===
+=== element 22 · Figure 6 · chunk 32 · page 7 ===
 headings: 4 EXPERIMENTS > 4.3 Runtime Comparison
 image: images/page_6_chart_10.webp
-preceding: 
+preceding: It clearly shows that the proposed regularizer is the only effective approach against event collapse that does not compromise the speed of the CMax framework.
 mention: Figure 6 visualizes the accuracy and runtime of the methods (on DSEC data). Runtime is reported relative to the “No regularizer” case.
 ---
 Fig. 6: Runtime comparison for the DSEC experiment. Runtime is relative to that of the original CMax (“No regularizer”). Our method has desirable properties: small AEE and runtime.
 
-=== element 23 · Table 4 · chunk 36 · page 7 ===
+=== element 23 · Table 4 · chunk 33 · page 7 ===
 headings: 4 EXPERIMENTS > 4.4 Results on Well-Posed Warps
 image: images/page_6_table_14.webp
-preceding: 
+preceding: As qualitatively shown in Figure 5, for the 3 DOF experiments the absolute values of $\mathcal{R}_{\mathbf{x}(0)}$ are approximately less than 0.1, while for the collapse-enabled warps they are larger than 10 (i.e., two orders of magnitude difference).
 mention: To confirm that the proposed regularizer does not harm well-posed warps (e.g., 3-DOF rotational motion), we report results on the ECD dataset in Table 4. We use the variance as data fidelity and the Adam optimizer.
 ---
 TABLE 4: Results on ECD dataset [46].
@@ -230,40 +230,40 @@ TABLE 4: Results on ECD dataset [46].
 | Div. + Def. [23] | 6.885 | 1.562 | 4.822 | 1.420 |
 | Ours | 6.877 | 1.562 | 4.822 | 1.420 |
 
-=== element 24 · Equation · chunk 38 · page 7 ===
+=== element 24 · Equation · chunk 34 · page 7 ===
 headings: 4 EXPERIMENTS > 4.5 Application: Time-to-contact
 preceding: moving camera with linear and angular velocities V and ω, respectively, the apparent velocity v(x) on the image plane of a 3D point $\mathbf{X} = (x,y,Z(\mathbf{x}))^{\top}$ (at depth $Z(\mathbf{x})$ with respect to the camera) can be computed using the $2 \times 6$ feature sensitivity matrix [51]:
 ---
 \mathbf {v} (\mathbf {x}) = \left( \begin{array}{c c c c c c} \frac {- 1}{Z (\mathbf {x})} & 0 & \frac {x}{Z (\mathbf {x})} & x y & - (1 + x ^ {2}) & y \\ 0 & \frac {- 1}{Z (\mathbf {x})} & \frac {y}{Z (\mathbf {x})} & 1 + y ^ {2} & - x y & x \end{array} \right) \left( \begin{array}{c} \mathbf {V} \\ \boldsymbol {\omega} \end{array} \right),
 
-=== element 25 · Equation (17) · chunk 38 · page 7 ===
+=== element 25 · Equation (17) · chunk 34 · page 7 ===
 headings: 4 EXPERIMENTS > 4.5 Application: Time-to-contact
 preceding: (16)
 mention: Assuming a vehicle with body-frame velocity $v_{z}$ i.e., $\mathbf{V}\equiv(0,0,\stackrel{\circ}{v_{z}})^{\top},\boldsymbol{\omega}\equiv(0,0,0)^{\top}$ , the motion field (16) becomes $\mathbf{v}(\mathbf{x}) = (v_{z} / Z(\mathbf{x}))\mathbf{x},$ and substituting in (17) gives $\mathbf{x}_{k}^{\prime} = (1 - v_{z} / Z(\mathbf{x}))t_{k}$ .
 ---
 \mathbf {x} _ {k} ^ {\prime} = \mathbf {x} _ {k} - \mathbf {v} (\mathbf {x}) t _ {k}.\tag{17}
 
-=== element 26 · Equation (18) · chunk 39 · page 7 ===
+=== element 26 · Equation (18) · chunk 35 · page 7 ===
 headings: 4 EXPERIMENTS > 4.5 Application: Time-to-contact
 preceding: Comparing this expression to (6), and assuming $Z(\mathbf{x})$ is spatially invariant, we identify
 ---
 h _ {z} = \frac {v _ {z}}{Z},\tag{18}
 
-=== element 27 · Figure 7 · chunk 39 · page 8 ===
+=== element 27 · Figure 7 · chunk 35 · page 8 ===
 headings: 4 EXPERIMENTS > 4.5 Application: Time-to-contact
 image: images/page_7_image_1.webp
-preceding: 
+preceding: We hope this connection helps future implementation of event-camera application in collision avoidance systems.
 mention: Figure 7 shows two examples of TTC from the MVSEC dataset. It is remarkable that this 1-DOF warp model can be related to the popular concept in ADAS, and our regularizer plays an important role toward real-time computation of TTC given its runtime.
 ---
 Fig. 7: Time to Contact application example. The parametrization with $h_{z}$ in the 1-DOF warp can be used to approximate the TTC for the dominant depth of the scene represented by the events (e.g., the trees).
 
-=== element 28 · Equation (19) · chunk 44 · page 8 ===
+=== element 28 · Equation (19) · chunk 39 · page 8 ===
 headings: APPENDIX A
 preceding: In homogeneous coordinates, a homographic warp W is given by [22]
 ---
 \mathbf {x} _ {k} ^ {h \prime} \sim \mathrm{H} ^ {- 1} (t _ {k}; \boldsymbol {\theta}) \mathbf {x} _ {k} ^ {h},\tag{19}
 
-=== element 29 · Equation (20) · chunk 44 · page 8 ===
+=== element 29 · Equation (20) · chunk 39 · page 8 ===
 headings: APPENDIX A
 preceding: and the point trajectories are represented by
 mention: Here, $\mathrm{H}(t;\boldsymbol {\theta})\equiv \mathrm{R}(t\omega)$ in (20) is a $3 \times 3$ rotation matrix.
@@ -271,44 +271,44 @@ mention: The point trajectories are given by (20) with
 ---
 \mathbf {x} ^ {h} (t) \sim \mathrm{H} (t; \boldsymbol {\theta}) \mathbf {x} ^ {h} (0).\tag{20}
 
-=== element 30 · Equation (21) · chunk 44 · page 8 ===
+=== element 30 · Equation (21) · chunk 39 · page 8 ===
 headings: APPENDIX A
 preceding: Hence, the differential transformation from t to $t + \Delta t$ is given also by a homography $\mathrm{H}_{t,t + \Delta t};$
 ---
 \mathbf {x} ^ {h} (t + \Delta t) \sim \underbrace {\mathrm{H} (t + \Delta t ; \boldsymbol {\theta})   \mathrm{H} ^ {- 1} (t ; \boldsymbol {\theta})} _ {\mathrm{H} _ {t, t + \Delta t}} \mathbf {x} ^ {h} (t).\tag{21}
 
-=== element 31 · Equation (22) · chunk 44 · page 8 ===
+=== element 31 · Equation (22) · chunk 39 · page 8 ===
 headings: APPENDIX A
 preceding: Using Result 1 in Appendix A of [12], the determinant of the Jacobian J of the transformation (from t to $t + \Delta t)$ in Euclidean coordinates is
 mention: Since $\mathrm{H}_{t,t + \Delta t}$ is a similarity, its third row is $\mathbf{e}_{3}^{\top}\mathrm{H}_{t,t + \Delta t} = (0,0,1)$ , which makes the denominator in (22) equal to one. Substituting in (22) produces
 ---
 \det \big (\mathsf {J} _ {t, t + \Delta t} \big) = \frac {\det (\mathsf {H} _ {t , t + \Delta t})}{(\mathbf {e} _ {3} ^ {\top} \mathsf {H} _ {t , t + \Delta t} \mathbf {x} ^ {h} (t)) ^ {3}},\tag{22}
 
-=== element 32 · Equation (23) · chunk 45 · page 8 ===
+=== element 32 · Equation (23) · chunk 40 · page 8 ===
 headings: APPENDIX A > A.1 Rotational Camera Motion
 preceding: Hence (22) becomes:
 ---
 \det \bigl (\mathrm{J} _ {t, t + \Delta t} \bigr) = \frac {1}{(\mathbf {e} _ {3} ^ {\top} \mathsf {R} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h}) ^ {3}},\tag{23}
 
-=== element 33 · Equation (24) · chunk 46 · page 8 ===
+=== element 33 · Equation (24) · chunk 41 · page 8 ===
 headings: APPENDIX A > A.1 Rotational Camera Motion
 preceding: Computing the derivative yields (14):
 ---
 \begin{array}{l} \frac {d \left| \mathrm{J} _ {t , t + \Delta t} \right|}{d \Delta t} \Bigg | _ {\Delta t = 0} = \frac {- 3 \mathbf {x} ^ {h ^ {\top}} (t)}{\left(\mathbf {r} _ {3} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {x} ^ {h} (t)\right) ^ {4}} \frac {d}{d \Delta t} \mathbf {r} _ {3} (\boldsymbol {\omega} \Delta t) \Bigg | _ {\Delta t = 0} \\ = 3 \mathbf {x} ^ {h ^ {\top}} (t) \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3}, \end{array} \tag {24}\tag{24}
 
-=== element 34 · Equation (25) · chunk 46 · page 9 ===
+=== element 34 · Equation (25) · chunk 41 · page 9 ===
 headings: APPENDIX A > A.1 Rotational Camera Motion
 preceding: because
 ---
 \begin{array}{r l} \frac {d}{d \Delta t} \mathbf {r} _ {3} (\boldsymbol {\omega} \Delta t) & = \frac {d}{d \Delta t} \mathbb {R} ^ {\top} (\boldsymbol {\omega} \Delta t) \mathbf {e} _ {3} \\ & \approx \frac {d}{d \Delta t} \big (\mathrm{Id} - (\boldsymbol {\omega} \Delta t) ^ {\wedge} \big) \mathbf {e} _ {3} \\ & = - \boldsymbol {\omega} ^ {\wedge} \mathbf {e} _ {3} \\ & = (- \omega_ {y}, \omega_ {x}, 0) ^ {\top}. \end{array}\tag{25}
 
-=== element 35 · Equation (26) · chunk 47 · page 9 ===
+=== element 35 · Equation (26) · chunk 42 · page 9 ===
 headings: APPENDIX A > A.2 Similarity Transformation on the Image Plane, Sim(2)
 preceding: The point trajectories are given by (20) with
 ---
 \mathbb {H} ^ {S} (t; \boldsymbol {\theta}) \doteq \left( \begin{array}{c c} \beta (t; s) \mathbb {R} (t \omega_ {z}) & t \mathbf {v} \\ \mathbf {0} ^ {\top} & 1 \end{array} \right).\tag{26}
 
-=== element 36 · Equation (27) · chunk 47 · page 9 ===
+=== element 36 · Equation (27) · chunk 42 · page 9 ===
 headings: APPENDIX A > A.2 Similarity Transformation on the Image Plane, Sim(2)
 preceding: Substituting in (22) produces
 mention: … about (27): (i) it only depends on the scaling DOF (i.e., one out of the four DOFs) since $\omega_{z}$ and v do not appear; and (ii) it can be used to derive the 1-DOF formula (7): the 1-DOF scaling transformation is modeled by $\mathrm{H}^{S}$ with $\omega_{z} = 0,\mathbf{v} = \mathbf{0}$ and $\beta (t;h_z) = (1 - th_z)^{-1}$ Substituting this choice of β in (27) makes it coincide with (7).
@@ -316,13 +316,13 @@ mention: Moreover, its third row is also $\mathbf{e}_{3}^{\top}\mathrm{H}_{t,t +
 ---
 \begin{array}{l} | \mathrm{J} _ {t, t + \Delta t} | = \left| \det \big (\mathrm{H} ^ {S} (t + \Delta t; \boldsymbol {\theta})   (\mathrm{H} ^ {S}) ^ {- 1} (t; \boldsymbol {\theta}) \big) \right| \\ = \left| \frac {\det \big (\mathrm{H} ^ {S} (t + \Delta t ; \boldsymbol {\theta}) \big)}{\det \big (\mathrm{H} ^ {S} (t ; \boldsymbol {\theta}) \big)} \right| \\ = \left(\frac {\beta (t + \Delta t ; s)}{\beta (t ; s)}\right) ^ {2}. \end{array}\tag{27}
 
-=== element 37 · Equation (28) · chunk 49 · page 9 ===
+=== element 37 · Equation (28) · chunk 44 · page 9 ===
 headings: APPENDIX A > A.3 Affine Transformation on the Image Plane, Aff(2)
 preceding: Letting
 ---
 \mathrm{H} ^ {A} (t; \boldsymbol {\theta}) \doteq \left( \begin{array}{c c} \mathsf {A} (t; \boldsymbol {\theta}) & t \mathbf {b} \\ \mathbf {0} ^ {\top} & 1 \end{array} \right),\tag{28}
 
-=== element 38 · Equation (29) · chunk 49 · page 9 ===
+=== element 38 · Equation (29) · chunk 44 · page 9 ===
 headings: APPENDIX A > A.3 Affine Transformation on the Image Plane, Aff(2)
 preceding: Moreover, its third row is also $\mathbf{e}_{3}^{\top}\mathrm{H}_{t,t + \Delta t} = (0,0,1)$ and following similar steps as those in (27) yields
 ---

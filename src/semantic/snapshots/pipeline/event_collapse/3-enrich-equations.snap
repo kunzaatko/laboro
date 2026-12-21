@@ -293,7 +293,7 @@ Although R in (10) is a scalar, we visualize it as an image to compare it with t
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (11) (element 13) · chunk 21 · model gemma4:e2b ===
+=== Equation (11) (element 13) · chunk 20 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 Section: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs
 Element: Equation (11)
@@ -326,7 +326,7 @@ $$\frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (12) (element 14) · chunk 21 · model gemma4:e2b ===
+=== Equation (12) (element 14) · chunk 20 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 Section: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs
 Element: Equation (12)
@@ -359,7 +359,7 @@ $$\frac {d | \mathsf {J} _ {t , t + \Delta t} |}{d \Delta t} \bigg | _ {\Delta t
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (13) (element 15) · chunk 21 · model gemma4:e2b ===
+=== Equation (13) (element 15) · chunk 20 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 Section: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs
 Element: Equation (13)
@@ -394,7 +394,7 @@ $$\begin{array}{l} \mathcal {R} _ {\mathbf {x} (0)} = \int_ {0} ^ {1} \frac {d |
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (14) (element 16) · chunk 21 · model gemma4:e2b ===
+=== Equation (14) (element 16) · chunk 20 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 Section: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs
 Element: Equation (14)
@@ -425,7 +425,7 @@ The integrals in (15) have units of absement. To obtain the regularizer R, we th
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (15) (element 17) · chunk 22 · model gemma4:e2b ===
+=== Equation (15) (element 17) · chunk 21 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 Section: 3 METHODOLOGY > 3.3 Proposed Motion-based Regularizer > 3.3.3 Well-posed warp with 3 DOFs
 Element: Equation (15)
@@ -452,7 +452,7 @@ Although 3-DOF rotations involve small deformations, their values (14) are consi
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (element 24) · chunk 38 · model gemma4:e2b ===
+=== Equation (element 24) · chunk 34 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 Section: 4 EXPERIMENTS > 4.5 Application: Time-to-contact
 Element: Equation
@@ -481,7 +481,7 @@ i.e., the parameter $h_{z}$ is inverse of the time-to-contact or time-to-collisi
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (17) (element 25) · chunk 38 · model gemma4:e2b ===
+=== Equation (17) (element 25) · chunk 34 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 Section: 4 EXPERIMENTS > 4.5 Application: Time-to-contact
 Element: Equation (17)
@@ -508,7 +508,7 @@ i.e., the parameter $h_{z}$ is inverse of the time-to-contact or time-to-collisi
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (18) (element 26) · chunk 39 · model gemma4:e2b ===
+=== Equation (18) (element 26) · chunk 35 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 Section: 4 EXPERIMENTS > 4.5 Application: Time-to-contact
 Element: Equation (18)
@@ -537,7 +537,7 @@ h _ {z} = \frac {v _ {z}}{Z},\tag{18}
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (19) (element 28) · chunk 44 · model gemma4:e2b ===
+=== Equation (19) (element 28) · chunk 39 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 Section: APPENDIX A
 Element: Equation (19)
@@ -570,7 +570,7 @@ The 8-DOF motion admits several particular cases.
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (20) (element 29) · chunk 44 · model gemma4:e2b ===
+=== Equation (20) (element 29) · chunk 39 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 Section: APPENDIX A
 Element: Equation (20)
@@ -609,7 +609,7 @@ The point trajectories are given by (20) with
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (21) (element 30) · chunk 44 · model gemma4:e2b ===
+=== Equation (21) (element 30) · chunk 39 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 Section: APPENDIX A
 Element: Equation (21)
@@ -642,7 +642,7 @@ The 8-DOF motion admits several particular cases.
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (22) (element 31) · chunk 44 · model gemma4:e2b ===
+=== Equation (22) (element 31) · chunk 39 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 Section: APPENDIX A
 Element: Equation (22)
@@ -679,7 +679,7 @@ Since $\mathrm{H}_{t,t + \Delta t}$ is a similarity, its third row is $\mathbf{e
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (23) (element 32) · chunk 45 · model gemma4:e2b ===
+=== Equation (23) (element 32) · chunk 40 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 Section: APPENDIX A > A.1 Rotational Camera Motion
 Element: Equation (23)
@@ -704,7 +704,7 @@ because
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (24) (element 33) · chunk 46 · model gemma4:e2b ===
+=== Equation (24) (element 33) · chunk 41 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 Section: APPENDIX A > A.1 Rotational Camera Motion
 Element: Equation (24)
@@ -731,7 +731,7 @@ $$\begin{array}{r l} \frac {d}{d \Delta t} \mathbf {r} _ {3} (\boldsymbol {\omeg
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (25) (element 34) · chunk 46 · model gemma4:e2b ===
+=== Equation (25) (element 34) · chunk 41 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 Section: APPENDIX A > A.1 Rotational Camera Motion
 Element: Equation (25)
@@ -758,7 +758,7 @@ because
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (26) (element 35) · chunk 47 · model gemma4:e2b ===
+=== Equation (26) (element 35) · chunk 42 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 Section: APPENDIX A > A.2 Similarity Transformation on the Image Plane, Sim(2)
 Element: Equation (26)
@@ -779,7 +779,7 @@ $$\begin{array}{l} | \mathrm{J} _ {t, t + \Delta t} | = \left| \det \big (\mathr
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (27) (element 36) · chunk 47 · model gemma4:e2b ===
+=== Equation (27) (element 36) · chunk 42 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 Section: APPENDIX A > A.2 Similarity Transformation on the Image Plane, Sim(2)
 Element: Equation (27)
@@ -808,7 +808,7 @@ Moreover, its third row is also $\mathbf{e}_{3}^{\top}\mathrm{H}_{t,t + \Delta t
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (28) (element 37) · chunk 49 · model gemma4:e2b ===
+=== Equation (28) (element 37) · chunk 44 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 Section: APPENDIX A > A.3 Affine Transformation on the Image Plane, Aff(2)
 Element: Equation (28)
@@ -833,7 +833,7 @@ Notice that the $2 \times 2$ matrix A includes not only a scaling parameter but 
 
 State in plain sentences what these equations express: the quantity each one defines, computes or constrains and what it depends on, and what each symbol means, as the context defines it. Write formulas in words, without LaTeX. At most four sentences.
 
-=== Equation (29) (element 38) · chunk 49 · model gemma4:e2b ===
+=== Equation (29) (element 38) · chunk 44 · model gemma4:e2b ===
 Document title: A Fast Geometric Regularizer to Mitigate Event Collapse in the Contrast Maximization Framework
 Section: APPENDIX A > A.3 Affine Transformation on the Image Plane, Aff(2)
 Element: Equation (29)

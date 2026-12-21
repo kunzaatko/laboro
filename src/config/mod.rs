@@ -713,6 +713,8 @@ const DEFAULT_MODEL_BASE_URL: &str = "http://localhost:11434/v1";
 const DEFAULT_CONTEXT_WINDOW_CHARS: usize = 6000;
 /// Characters of text around an element sent with it for its description.
 const DEFAULT_ELEMENT_WINDOW_CHARS: usize = 1500;
+/// Characters of section text one context note covers.
+const DEFAULT_REGION_CHARS: usize = 3200;
 const DEFAULT_QDRANT_URL: &str = "http://localhost:6334";
 /// Qdrant's REST port: `[qdrant].rest_url` defaults to the gRPC URL's host on it.
 const DEFAULT_QDRANT_REST_PORT: u16 = 6333;
@@ -807,11 +809,19 @@ fn validate_enrichment(
         if window_chars == 0 {
             return Err(invalid(format!("{key}.window_chars must be positive")));
         }
+        if target != Target::Context && table.region_chars.is_some() {
+            return Err(invalid(format!("{key}.region_chars applies only to enrichment.context")));
+        }
+        let region_chars = table.region_chars.unwrap_or(DEFAULT_REGION_CHARS);
+        if region_chars == 0 {
+            return Err(invalid(format!("{key}.region_chars must be positive")));
+        }
         targets.insert(
             target,
             TargetConfig {
                 model: model.clone(),
                 window_chars,
+                region_chars,
             },
         );
     }

@@ -33,7 +33,7 @@ use serde_json::{Value, json};
 use crate::semantic::embedding::EmbeddingClient;
 use crate::semantic::embedding_cache::EmbeddingCache;
 use crate::semantic::enrich::{Enricher, Target};
-use crate::semantic::mineru::chunker::{Chunk, Element, chunk_document};
+use crate::semantic::mineru::chunker::{Chunk, Element, UNIT_SEPARATOR, chunk_document};
 use crate::semantic::mineru::document;
 use crate::semantic::mineru::references::RefKind;
 use crate::semantic::profiles::{IndexConfig, VectorConfig, VectorKind};
@@ -212,7 +212,8 @@ fn event_collapse_attachment() -> Value {
 /// What a chat request is about: a chunk's context note, or an element's description.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Subject {
-    Chunk(usize),
+    /// A context region, by the first chunk holding its opening paragraph.
+    Region(usize),
     /// The chunk holding it and its ordinal.
     Element(usize, usize),
 }
@@ -227,10 +228,9 @@ fn subject(user: &str, chunks: &[Chunk]) -> Option<Subject> {
     if let Some(element) = element {
         return Some(Subject::Element(element.chunk_ordinal, element.ordinal));
     }
-    chunks
-        .iter()
-        .find(|chunk| user.contains(&format!("<passage>\n{}\n</passage>", chunk.text)))
-        .map(|chunk| Subject::Chunk(chunk.ordinal))
+    let passage = user.split("<passage>\n").nth(1)?.split("\n</passage>").next()?;
+    let opening: String = passage.split(UNIT_SEPARATOR).next()?.chars().take(80).collect();
+    chunks.iter().find(|chunk| chunk.text.contains(&opening)).map(|chunk| Subject::Region(chunk.ordinal))
 }
 
 /// The element with `ordinal`.
@@ -241,7 +241,7 @@ fn element(chunks: &[Chunk], ordinal: usize) -> &Element {
 /// The stub output for a subject, naming it.
 fn stub(subject: Subject, chunks: &[Chunk]) -> String {
     match subject {
-        Subject::Chunk(ordinal) => format!("[stub context note for chunk {ordinal}]"),
+        Subject::Region(ordinal) => format!("[stub context note for the region at chunk {ordinal}]"),
         Subject::Element(_, ordinal) => {
             format!("[stub description of {} (element {ordinal})]", element(chunks, ordinal).heading())
         }
@@ -415,7 +415,7 @@ fn render_requests(bodies: &[Value], chunks: &[Chunk], images: &Images) -> BTree
     for body in bodies {
         let subject = subject(&user_text(body), chunks).expect("recorded requests are recognised");
         let target = match subject {
-            Subject::Chunk(_) => Target::Context,
+            Subject::Region(_) => Target::Context,
             Subject::Element(_, ordinal) => Target::of(element(chunks, ordinal).kind),
         };
         by_target.entry(target.as_str()).or_default().push((subject, body));
@@ -436,7 +436,7 @@ fn render_requests(bodies: &[Value], chunks: &[Chunk], images: &Images) -> BTree
             for (subject, body) in requests {
                 assert_eq!(body["messages"][0]["content"].as_str(), Some(system), "one system prompt per target");
                 let title = match subject {
-                    Subject::Chunk(ordinal) => format!("chunk {ordinal}"),
+                    Subject::Region(ordinal) => format!("region at chunk {ordinal}"),
                     Subject::Element(chunk, ordinal) => {
                         format!("{} (element {ordinal}) · chunk {chunk}", element(chunks, ordinal).heading())
                     }

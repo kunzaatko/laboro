@@ -33,14 +33,6 @@ pub(crate) enum EmbeddingApi {
     Openai,
 }
 
-impl EmbeddingApi {
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Openai => "openai",
-        }
-    }
-}
-
 /// What happened to texts being embedded, for a progress display.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Batch {
@@ -83,17 +75,6 @@ impl EmbeddingConfig {
     /// elsewhere shares the embedding cache, which is keyed by it.
     pub(crate) fn identity(&self) -> serde_json::Value {
         json!({"model": self.cache_model(), "dimensions": self.dimensions})
-    }
-
-    /// The identity of entries written before 0.16.0, which also hashed the adapter and base URL;
-    /// read once and moved to [`Self::identity`].
-    pub(crate) fn legacy_identity(&self) -> serde_json::Value {
-        json!({
-            "api": self.api.as_str(),
-            "base_url": self.base_url.as_str(),
-            "model": self.cache_model(),
-            "dimensions": self.dimensions,
-        })
     }
 
     fn cache_model(&self) -> &str {

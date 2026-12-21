@@ -8,6 +8,7 @@
 pub(crate) mod chunker;
 pub(crate) mod client;
 pub(crate) mod document;
+pub(crate) mod legacy;
 pub(crate) mod outline;
 pub(crate) mod references;
 mod table;

@@ -182,6 +182,7 @@ fn element(page: u32, block: &Block, label: Option<String>, image: Option<&Strin
         page,
         bbox: block.bbox,
         ordinal: 0,
+        block: 0,
         chunk_ordinal: 0,
         mentions: Vec::new(),
         description: None,
@@ -220,6 +221,11 @@ pub(super) struct Unit {
     pub(super) meta: Meta,
     pub(super) bibliography: bool,
     is_proof: bool,
+    /// 0-based in document order, before placement moves floats.
+    pub(super) id: usize,
+    /// A float placed after the paragraph that mentions it: packed with that paragraph's chunk
+    /// when both fit `max_chars`.
+    pub(super) glued: bool,
 }
 
 impl Unit {
@@ -235,6 +241,8 @@ impl Unit {
             meta,
             bibliography: false,
             is_proof: false,
+            id: 0,
+            glued: false,
         }
     }
 
@@ -262,6 +270,7 @@ impl Unit {
         ChunkUnit {
             sep: self.sep,
             parts: head.into_iter().chain(parts.map(Part::chunk_part)).collect(),
+            origin: self.id,
         }
     }
 
@@ -456,7 +465,14 @@ pub(super) fn build_sections(document: &Document, config: &ChunkingConfig) -> Ve
         }
     }
     builder.flush();
-    builder.sections
+    let mut sections = builder.sections;
+    for (id, unit) in sections.iter_mut().flat_map(|section| &mut section.units).enumerate() {
+        unit.id = id;
+        for element in &mut unit.meta.elements {
+            element.block = id;
+        }
+    }
+    sections
 }
 
 /// Where the body starts when the document opens with its title (no heading before its first
@@ -578,7 +594,7 @@ impl Builder<'_> {
             path,
             bibliography,
             front_matter: self.front_matter,
-            units: join_proofs(units, self.config.max_chars),
+            units,
         });
     }
 
@@ -891,7 +907,7 @@ fn merge_panel(figure: &mut Element, panel: Element) {
 }
 
 /// A proof directly after its statement joins it when both fit `max_chars`.
-fn join_proofs(units: Vec<Unit>, max_chars: usize) -> Vec<Unit> {
+pub(super) fn join_proofs(units: Vec<Unit>, max_chars: usize) -> Vec<Unit> {
     let mut out: Vec<Unit> = Vec::with_capacity(units.len());
     for unit in units {
         if let Some(statement) = out.last_mut()

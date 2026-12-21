@@ -211,8 +211,8 @@ points there. Changing any of these changes the fingerprints, so the next
   type, `context`, `blocks`, `parts`, BM25 `language` and `stopwords`, or its
   endpoint's `model`, `dimensions` or `document_prefix`;
 - an enabled enrichment target, or its model's `model` or
-  `reasoning_effort`, or its `window_chars`; for `figures`, whether the model
-  has `vision`;
+  `reasoning_effort`, or its `window_chars` (and `region_chars`, for
+  `context`); for `figures`, whether the model has `vision`;
 - a new Laboro version that changes the chunker or the payload.
 
 Document points have their own fingerprint, over the document-level vectors and
