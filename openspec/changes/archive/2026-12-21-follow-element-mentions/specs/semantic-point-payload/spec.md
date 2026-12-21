@@ -56,6 +56,11 @@ The parent projection SHALL copy native Zotero field names from item `data` JSON
 - **WHEN** a `preprint` item has `repository` `arXiv` and `archiveID` `arXiv:2212.07350`
 - **THEN** both are in `zotero.parent_item`
 
+#### Scenario: State tags
+- **WHEN** an item carries `laboro-indexed:main` and `transformers`
+- **THEN** its payload `tags` is `["transformers"]`
+
+
 ### Requirement: Filter field paths SHALL be indexed
 Every payload path of a filter field SHALL have a payload index of its field's type in the constant index list: besides the existing indexes, integer on `chunk.pages` and `element.page`, datetime on `zotero.parent_item.dateAdded`, and full-text on `zotero.parent_item.title`, `.publicationTitle`, `.proceedingsTitle`, `.bookTitle`, `.repository`, `chunk.heading_path` and `element.heading_path`. Missing indexes SHALL be created on existing collections without re-embedding.
 

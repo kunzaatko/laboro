@@ -30,7 +30,7 @@ The source SHALL list attachments with content type `application/pdf` in the sel
 - **THEN** the targets are the PDF attachments of items in that collection and its subcollections
 
 ### Requirement: Each attachment SHALL have a content fingerprint
-Each index SHALL compute a fingerprint per attachment as SHA-256 over canonical JSON of the attachment key, Zotero `md5` and `mtime`, MinerU `tier` and `ocr_mode`, the chunker version and the index's effective chunking, the payload version, the enrichment settings (or null), and the definitions of the index's chunk-level vectors with their endpoints' `api`, `base_url`, `model`, configured `dimensions` and `document_prefix`. Parent-item metadata SHALL NOT be part of it.
+Each index SHALL compute a fingerprint per attachment as SHA-256 over canonical JSON of the attachment key, Zotero `md5`, MinerU `tier` and `ocr_mode`, the chunker version and the index's effective chunking, the payload version, the enrichment settings (or null), and the definitions of the index's chunk-level vectors with their endpoints' model (its `cache_as` name, else its ID), configured `dimensions` and `document_prefix`. Parent-item metadata SHALL NOT be part of it.
 
 #### Scenario: Embedding model changes
 - **WHEN** the model of an endpoint used by index `main` changes
@@ -39,6 +39,10 @@ Each index SHALL compute a fingerprint per attachment as SHA-256 over canonical 
 #### Scenario: Chunking option changes
 - **WHEN** `[chunking].target_chars` changes
 - **THEN** every index without its own `target_chars` is re-chunked, reusing cached MinerU results
+
+#### Scenario: Model moves to another host
+- **WHEN** an endpoint's `base_url` changes and its model does not
+- **THEN** no fingerprint changes
 
 ### Requirement: Sync SHALL converge by idempotent writes
 For each target, `sync` SHALL compare the fingerprint and `index.parent_hash` stored for that attachment in the collection with the current ones and write only what differs. Failures SHALL be isolated per attachment, reported, and reflected in a non-zero exit status without stopping other attachments. A rerun after interruption SHALL converge without recovery steps.
@@ -65,11 +69,11 @@ For each target, `sync` SHALL compare the fingerprint and `index.parent_hash` st
 - **THEN** sync updates the parent payload on that attachment's points and makes no MinerU or embedding request
 
 ### Requirement: Only unscoped sync SHALL delete absent attachments
-`sync --all` SHALL delete points of attachments that are indexed in the collection but absent from the complete listing. It SHALL delete nothing when the listing is empty or when any parent's attachment listing failed. When the deletion set exceeds half of the indexed attachments and more than 10 attachments, it SHALL refuse to delete unless `--force` is given. Selector-scoped syncs SHALL NOT delete points outside the selected scope.
+`sync --all` SHALL delete points of attachments that are indexed in the collection but absent from the complete listing. It SHALL delete nothing when the listing is empty or when any parent's attachment listing failed. When the deletion set exceeds half of the indexed attachments and more than 10 attachments, it SHALL refuse to delete unless `--force` is given. Selector-scoped syncs SHALL NOT delete points of absent attachments.
 
 #### Scenario: Incomplete listing
 - **WHEN** listing the attachments of any parent item fails during `sync --all`
-- **THEN** no points are deleted and the run reports that deletion was skipped because the listing is incomplete
+- **THEN** no points of absent attachments are deleted and the run reports that deletion was skipped because the listing is incomplete
 
 #### Scenario: Attachment trashed in Zotero
 - **WHEN** an indexed PDF is deleted from Zotero and `sync --all` runs
@@ -176,7 +180,7 @@ An attachment whose parsed document yields no chunks SHALL be reported as failed
 - **THEN** the Qdrant section names the configured URL and the error, the Zotero and cache sections are still reported, and the exit status is non-zero
 
 ### Requirement: Status SHALL report the index and its services
-`index status` SHALL report the configuration in use as in the progress header; for Qdrant, the server version and per index whether its collection exists, its point count, its vectors' and payload storage size, and whether its layout (named vectors, sizes, distance, BM25 modifier) matches the configuration; and per cache, its entries and their total size. A size Qdrant does not report SHALL be shown as unknown without failing the section.
+`index status` SHALL report the configuration in use as in the progress header; for Qdrant, the server version, the dashboard URL on its REST port and per index whether its collection exists, its point count, its vectors' and payload storage size, and whether its layout (named vectors, sizes, distance, BM25 modifier) matches the configuration; and per cache, its entries and their total size. A size Qdrant does not report SHALL be shown as unknown without failing the section.
 
 #### Scenario: Collection absent
 - **WHEN** the configured collection does not exist
@@ -189,6 +193,10 @@ An attachment whose parsed document yields no chunks SHALL be reported as failed
 #### Scenario: Telemetry unavailable
 - **WHEN** the REST telemetry request fails
 - **THEN** the sizes are shown as unknown with the error, and the Qdrant section and exit status are otherwise unaffected
+
+#### Scenario: Dashboard link
+- **WHEN** the configured REST URL is `http://localhost:6333/`
+- **THEN** the Qdrant section shows `dashboard http://localhost:6333/dashboard`, a link on a terminal
 
 ### Requirement: Status SHALL report library coverage
 Using the sync planner, `index status` SHALL count the PDF attachments in scope that are up to date, need re-indexing, need a metadata update, are not indexed, or would be skipped; with `--all`, the indexed attachments no longer in the library; and the share of the attachments in scope that are up to date, as a percentage.
@@ -251,7 +259,7 @@ Per attachment, sync SHALL extract once, chunk and enrich once per distinct effe
 - **THEN** each chunk is enriched once and both indexes receive it
 
 ### Requirement: Embeddings SHALL be cached by vector and content
-Dense vectors SHALL be cached under `<cache_dir>/embeddings`, keyed by their endpoint's identity (`api`, `base_url`, `model`, `dimensions`) and by the composed texts they were computed from. Sync SHALL read the cache before calling an endpoint and write it after. Deleting the cache SHALL change only the cost of the next sync.
+Dense vectors SHALL be cached under `<cache_dir>/embeddings`, keyed by their endpoint's identity (the model's `cache_as` name, else its ID, and `dimensions`) and by the composed texts they were computed from. Sync SHALL read the cache before calling an endpoint and write it after. Deleting the cache SHALL change only the cost of the next sync.
 
 #### Scenario: Rebuild
 - **WHEN** `index rebuild --all --index main` runs after a full sync, with no configuration change
@@ -261,8 +269,12 @@ Dense vectors SHALL be cached under `<cache_dir>/embeddings`, keyed by their end
 - **WHEN** a new index lists an existing vector `body` and a new BM25 vector
 - **THEN** its first sync sends no embedding request for `body`
 
+#### Scenario: Entry under the old key
+- **WHEN** an entry exists only under the key that included `api` and `base_url`
+- **THEN** sync uses it, moves it to the new key and sends no embedding request
+
 ### Requirement: The CLI SHALL search with a profile
-`laboro index search QUERY` SHALL run a retrieval profile (`--profile`, default `[retrieval].default`) with `--limit` (default 10) and an optional `--filter` (a JSON filter object, as `zotero_semantic_search` accepts it) and print the hits (rank, score, item, pages, links and a text excerpt) and the search's spend, or with `--json` an object with `hits` (as `zotero_semantic_search` returns them) and `usage`. It SHALL take no lock and write nothing but its usage log line.
+`laboro index search QUERY` SHALL run a retrieval profile (`--profile`, default `[retrieval].default`) with `--limit` (default 10) and an optional `--filter` (a JSON filter object, as `zotero_semantic_search` accepts it) and print the hits and the search's spend, or with `--json` an object with `hits` (as `zotero_semantic_search` returns them) and `usage`. It SHALL take no lock and write nothing but its usage log line.
 
 #### Scenario: Inspecting a profile
 - **WHEN** `laboro index search "loss function" --profile notation` runs
@@ -301,7 +313,7 @@ No rate, weight or duration SHALL be assumed before the run measures it. Until o
 - **THEN** the extraction row shows a moving indicator and no time left
 
 ### Requirement: Stage time left SHALL come from working time
-Extraction's time left SHALL be the end of its timeline from measured phases. Enrichment's and embedding's SHALL be the mean working time per request or chunk, excluding time spent waiting in the queue, times the requests or chunks left, divided by the service's concurrency. Each embedding endpoint SHALL be measured with its own mean and concurrency, and the embedding time left SHALL be the sum over the endpoints.
+Extraction's time left SHALL be the end of its timeline from measured phases. Enrichment's and embedding's SHALL be the mean working time per request or chunk, excluding time spent waiting in the queue and units answered from a cache, times the requests or chunks left, divided by the service's concurrency. Each embedding endpoint SHALL be measured with its own mean and concurrency, and the embedding time left SHALL be the sum over the endpoints.
 
 #### Scenario: Two embedding endpoints
 - **WHEN** endpoint a (one request at a time) has 8 chunks left at 1 s each and endpoint b (two at a time) 16 chunks at 0.5 s each
@@ -310,6 +322,14 @@ Extraction's time left SHALL be the end of its timeline from measured phases. En
 #### Scenario: Waiting is not work
 - **WHEN** enrichment requests wait a minute for an extracted document and each then takes two seconds
 - **THEN** the enrichment time left is computed from two seconds per request
+
+#### Scenario: Cache hits are not work
+- **WHEN** 32 chunks come from the cache and 32 are embedded in 16 s
+- **THEN** the embedding time left is computed from 0.5 s per chunk
+
+#### Scenario: Documents not chunked yet
+- **WHEN** one of ten documents has been enriched with 4 requests at 10 s each and nothing is queued
+- **THEN** the enrichment bar shows `4/≈40` and 6 minutes left
 
 ### Requirement: The overall row SHALL show the share of the estimated total time
 The overall row SHALL show elapsed ÷ (elapsed + time left) as a percentage that never decreases, with the elapsed time and the time left. While any running stage is unmeasured, it SHALL show an indeterminate indicator and that there is no estimate yet. A run with a single stage SHALL show the elapsed time and the time left on that stage's row instead of an overall row.
@@ -330,7 +350,7 @@ Each stage SHALL be estimated to end at the later of the previous stage's end pl
 - **THEN** the time left is 30 minutes plus the enrichment and embedding of the last document
 
 ### Requirement: Items in flight SHALL be listed with their stages
-Below the bars, the terminal display SHALL list the documents in flight in the order they were queued, each with a spinner, a clock since it was queued, its title in italics truncated to the terminal width, its pages and the state of each stage: extraction as `queued`, `uploading`, `extracting`, `downloading`, then `extracted ✓`; others as `enriching 10/30`. A finished document SHALL show a check mark, stop its clock, fade and leave the list; the list SHALL fit the terminal height.
+Below the bars, the terminal display SHALL list the documents in flight in queue order, each with a spinner, a clock since queued, its title in italics fitted to the width, its pages and each stage's state: extraction as `queued`, `uploading`, `extracting`, `downloading`, then `extracted ✓`; others as `enriching 10/30`, with a total final when the stage starts. A finished document SHALL show a check mark, stop its clock, fade and leave the list; the list SHALL fit the terminal height.
 
 #### Scenario: A document moves to embedding
 - **WHEN** a document has been extracted, 10 of its 30 enrichment requests are done and 5 of 100 chunks are embedded
@@ -343,6 +363,10 @@ Below the bars, the terminal display SHALL list the documents in flight in the o
 #### Scenario: A document waits at MinerU
 - **WHEN** a document's PDF has been uploaded and MinerU reports its file `pending` while it parses another
 - **THEN** the document's line shows `queued`, and `extracting` once MinerU reports it `running`
+
+#### Scenario: Several vectors and indexes
+- **WHEN** a document starts embedding `body` and an equation vector in two indexes
+- **THEN** its embedding total already counts every input of all of them
 
 ### Requirement: One document SHALL show only its line
 A run with one document SHALL show only that document's line and the elapsed time on a terminal, without stage bars or a percentage.
@@ -457,7 +481,7 @@ A relevant passage SHALL have `grade` 1–3 (default 1); nDCG@10 SHALL credit ea
 - **THEN** only queries with `split = "test"` run, keeping their positions in the file
 
 ### Requirement: Enrichment SHALL describe each element once per target
-Sync SHALL send each chunk to the `context` target's model and each equation run, figure and table outside bibliography chunks to its kind's target model, with a built-in, versioned prompt per kind; a `vision = true` model SHALL get a figure's image crop from the result ZIP as an `image_url` data URL. Answers SHALL be cached by target, model, prompt version, window and input (with image bytes). The fingerprint SHALL cover each enabled target's model, prompt version, window and image input.
+Sync SHALL send each chunk outside bibliography and front matter to the `context` model, and each equation run, figure and table outside bibliography chunks to its kind's model, with a versioned prompt per kind whose context marks the element (`[Equation (4)]`) and gives it once; a `vision = true` model SHALL get a figure's image crop as a data URL. Answers SHALL be cached by target, model, prompt version, window and input (with image bytes), which the fingerprint covers.
 
 #### Scenario: Model change of one target
 - **WHEN** `[enrichment.figures]` moves to another model
@@ -470,6 +494,10 @@ Sync SHALL send each chunk to the `context` target's model and each equation run
 #### Scenario: One description, two uses
 - **WHEN** an equation of chunk 4 is described
 - **THEN** the equation point embeds it as its `description` part and chunk 4's vectors with `element_descriptions` embed it as a context line
+
+#### Scenario: Element in its context
+- **WHEN** Equation (4) is described
+- **THEN** the prompt's context shows `[Equation (4)]` where the equation stands and its LaTeX appears only in the `<latex>` block
 
 ### Requirement: Excluded items and attachments SHALL stay out of the index
 An item or attachment carrying the exclusion tag SHALL not be indexed: an excluded item has no chunk or document points, an excluded attachment no chunk points. Every sync SHALL remove the points of excluded items and attachments in its listing, planned as `delete … excluded`, without the absence guard, and `index status` SHALL count them.
@@ -503,3 +531,82 @@ An item SHALL be written only when its set of laboro state tags changes, keeping
 #### Scenario: Nothing changed
 - **WHEN** a second sync finds every item in the state its tags name
 - **THEN** no item is written
+
+### Requirement: Enrichment windows SHALL end between blocks
+The section text of a context or element prompt SHALL be cut between paragraphs and, inside the paragraph at its focus, between lines (table rows) or sentences; only a single line or sentence longer than the window SHALL be cut at words.
+
+#### Scenario: Table larger than the window
+- **WHEN** a 1,500-character window centres on a 2,000-character table
+- **THEN** the window holds whole rows of it and no cut row
+
+### Requirement: Element prompts SHALL give the text that mentions the element
+An element's prompt SHALL mark the element and every other figure and table in its section text (`[Table 2]`), and SHALL add a `<mentions>` block with at most three windows of at most 400 characters around its in-text mentions (the mentioning sentence and the next), in document order, leaving out those the section text holds.
+
+#### Scenario: Table discussed in its section
+- **WHEN** Table 3 is placed in section 4.3, where Figure 6 also stands
+- **THEN** its context is the prose of 4.3 with `[Table 3]` and `[Figure 6]` and no rows of another table
+
+#### Scenario: Mention in another section
+- **WHEN** Figure 2 stands in the introduction and section 3.1 says "Figure 2 shows the input events"
+- **THEN** the prompt's `<mentions>` block holds that sentence
+
+### Requirement: Stage bars SHALL show their average rate
+Each stage bar SHALL show, after its counts, the units its service completed by work divided by the time from the stage's first unit's start to its latest unit's end, per second, minute or hour, whichever reads at least one. Units answered from a cache SHALL not count, and idle time after the latest unit SHALL not lower the rate.
+
+#### Scenario: Embedding with cache hits
+- **WHEN** 10 chunks come from the cache and 20 are embedded by one request from 2 s to 6 s, and the run then waits
+- **THEN** the embed bar shows `5/s`
+
+### Requirement: Stage bars SHALL show their cost so far
+A stage bar whose stage sends model requests SHALL show, after its rate, what its requests cost so far at the configured prices. Enrichment and embedding SHALL count on their own bars; a run without stages SHALL count every request on its one bar. A sum with unpriced requests SHALL be marked `≥`; a stage with no priced request SHALL show `unpriced`.
+
+#### Scenario: One request without a price
+- **WHEN** enrichment requests cost $0.0125 at the configured prices and one more request's model has no price
+- **THEN** the enrich bar shows `≥ $0.013`
+
+### Requirement: Stage bars SHALL show whether their stage has work in hand
+Each stage bar SHALL start with a mark: a spinner while the stage has units queued or in flight (for extraction: a started attachment not yet extracted), `·` while it has none but attachments still to reach it, and `✓` once no attachment has work left for it.
+
+#### Scenario: Embedding waits for enrichment
+- **WHEN** every chunked attachment is embedded and the next is still being enriched
+- **THEN** the embed bar shows `·` and the enrich bar a spinner
+
+#### Scenario: Stage finished
+- **WHEN** no unfinished attachment has extraction left
+- **THEN** the extract bar shows `✓`
+
+### Requirement: Every run SHALL reach an overall estimate
+Every path through a run SHALL lead to an overall estimate. A stage whose units have all come from the caches, with no request sent, SHALL be taken to need no time for its remaining units until a request is measured. An embedding endpoint with no measured request SHALL use the embedding stage's mean time per chunk. An attachment parsing for longer than its pages measure SHALL count as due now rather than remove the extraction estimate. Finished and failed attachments SHALL leave the estimate.
+
+#### Scenario: Enrichment from the caches
+- **WHEN** the first document's enrichment came entirely from the cache and the second is not enriched yet
+- **THEN** the overall row shows an estimate once the first is embedded
+
+#### Scenario: Failed endpoint
+- **WHEN** an attachment's first request to an endpoint fails and other attachments still need that endpoint
+- **THEN** the estimate uses the embedding stage's mean time per chunk for it
+
+### Requirement: Search hits SHALL print as blocks
+`laboro index search` SHALL print each hit as a block, separated by a blank line: the rank and title; the first creator, year, pages (a run of pages as a range), item key, level and score; the section path; the link; the matched elements; and the excerpt behind a bar, in italics on a styled terminal and wrapped to its width. Lines SHALL fit the terminal's width.
+
+#### Scenario: Reading the hits on a terminal
+- **WHEN** a search prints a chunk hit on pages 117 and 118 to an 80-column terminal
+- **THEN** its block shows `pp. 117–118` and no line is wider than 80 columns
+
+### Requirement: Every sync SHALL remove trashed items
+Every sync and rebuild SHALL list Zotero's trash and delete the points of indexed attachments and items in it, or whose parent item is, whatever the selection, without the absence guard. `index status` SHALL count them.
+
+#### Scenario: Trashed paper outside a scoped sync
+- **WHEN** an indexed paper is moved to Zotero's trash and `index sync --item OTHER` runs
+- **THEN** the trashed paper's points are planned as `delete … in trash` and deleted
+
+#### Scenario: Trashed parent
+- **WHEN** an item is trashed but its PDF attachment is not
+- **THEN** the attachment's points are deleted
+
+### Requirement: Every removal SHALL get its own row
+Sync and rebuild, dry run or not, SHALL print one `delete` row per removed attachment or document point: the title its points carry, its key and why (`in trash`, `not in library`, or for a document point `document, …` with `no longer qualifies`). A real run prints it once the points are removed.
+
+#### Scenario: A trashed paper during a sync
+- **WHEN** a sync removes the points of the trashed paper "A Paper" with attachment `ABCD2345`
+- **THEN** its output holds `- delete main A Paper [ABCD2345] in trash`, not only a count in the totals line

@@ -24,8 +24,12 @@ The chunker SHALL process blocks in page and reading order and maintain a headin
 - **THEN** the heading path of text under `2.2 Model` is `["2 Methods", "2.2 Model"]`
 
 #### Scenario: Document title
-- **WHEN** a `doc_title` block is encountered
+- **WHEN** a `doc_title` block is encountered after a heading
 - **THEN** the heading stack is reset and the title is not part of any heading path
+
+#### Scenario: Title that opens the document
+- **WHEN** no heading precedes the first `doc_title`
+- **THEN** the title is the text of a front-matter chunk and is not part of any heading path
 
 #### Scenario: Very long paragraph
 - **WHEN** one paragraph has 7,000 characters
@@ -96,7 +100,7 @@ Each point payload SHALL be a JSON object with exactly five roots: `zotero.paren
 - **THEN** its payloads match a reviewed `insta` snapshot
 
 ### Requirement: Parent fields SHALL come from a constant allowlist
-The parent projection SHALL copy native Zotero field names from item `data` JSON through a constant allowlist in code (`key`, `version`, `itemType`, `title`, `abstractNote`, `date`, `publicationTitle`, `DOI`, `url`, `extra` and the other curated bibliographic fields) and add the derived fields `year`, `creators`, `tags` and `collections`. Empty values SHALL be omitted. Laboro's state tags SHALL not be copied into `tags`. There SHALL be no catalog snapshot, overlay or generated projection code.
+The parent projection SHALL copy native Zotero field names from item `data` JSON through a constant allowlist in code (`key`, `version`, `itemType`, `title`, `abstractNote`, `date`, `publicationTitle`, a preprint's `repository` and `archiveID`, `DOI`, `url`, `extra` and the other curated bibliographic fields) and add the derived fields `year`, `creators`, `tags` and `collections`. Empty values SHALL be omitted. There SHALL be no catalog snapshot, overlay or generated projection code.
 
 #### Scenario: Derived fields
 - **WHEN** a parent item is projected
@@ -111,6 +115,10 @@ The parent projection SHALL copy native Zotero field names from item `data` JSON
 #### Scenario: Year derivation
 - **WHEN** `date` is `"March 2019"`
 - **THEN** `year` is `2019`
+
+#### Scenario: Preprint venue
+- **WHEN** a `preprint` item has `repository` `arXiv` and `archiveID` `arXiv:2212.07350`
+- **THEN** both are in `zotero.parent_item`
 
 #### Scenario: State tags
 - **WHEN** an item carries `laboro-indexed:main` and `transformers`
@@ -133,7 +141,7 @@ These declarations SHALL live in one constant list used by `ensure_collection`.
 - **THEN** Qdrant evaluates it through the keyword index on `zotero.parent_item.tags`
 
 ### Requirement: Block types SHALL follow an element policy
-Block types listed in `[chunking].drop` SHALL be discarded. The default list is `header`, `footer`, `page_number`, `aside_text` and `index`. `page_footnote` blocks SHALL be appended to the most recent text unit on the same page. A text block with `continues_prev` SHALL be joined to the preceding text block. Captions and footnotes of tables, figures and code SHALL be part of their unit. Unknown block types SHALL be treated as text.
+Block types in `[chunking].drop` SHALL be discarded (default `header`, `footer`, `page_number`, `aside_text`, `index`). `page_footnote` blocks SHALL join the most recent text unit of their page. A text block with `continues_prev`, or starting lowercase after a paragraph without terminal punctuation or colon, SHALL join that paragraph. A block mostly inside an `image` or `chart` box of its page SHALL be discarded. Captions and footnotes SHALL be part of their unit. Unknown types SHALL be text.
 
 #### Scenario: Running header and page number
 - **WHEN** a page contains a `header` "6.5 BERNOULLI NUMBERS" and a `page_number` "287"
@@ -142,6 +150,14 @@ Block types listed in `[chunking].drop` SHALL be discarded. The default list is 
 #### Scenario: Paragraph across pages
 - **WHEN** page 2 ends with "…the estimator is" and page 3 starts with a `continues_prev` block "unbiased."
 - **THEN** one chunk contains "the estimator is unbiased." with pages `[2, 3]`
+
+#### Scenario: Unmarked sentence broken by a figure
+- **WHEN** a paragraph ends "…block and thread sizes", a figure follows, and then a text block "must be determined…" without `continues_prev`
+- **THEN** one chunk contains "block and thread sizes must be determined…" and the figure's chunk follows it
+
+#### Scenario: Text drawn in a figure
+- **WHEN** a text block "(a)" lies inside the box of an `image` block of its page
+- **THEN** "(a)" appears in no chunk
 
 #### Scenario: Footnotes dropped by configuration
 - **WHEN** `drop` contains `page_footnote`
@@ -152,7 +168,7 @@ Block types listed in `[chunking].drop` SHALL be discarded. The default list is 
 - **THEN** `ref_text` blocks and sections under a bibliography heading produce no chunks
 
 ### Requirement: Equations SHALL stay with their context
-A display equation SHALL form one atomic group with its introducing text and its continuation, and consecutive equations SHALL join one group. Equation LaTeX SHALL be kept verbatim inside `$$` delimiters. An equation without LaTeX SHALL appear as `[equation]` and keep its image.
+A display equation SHALL form one atomic group with its introducing text and its continuation, and consecutive equations SHALL join one group. Equation LaTeX SHALL be kept verbatim inside `$$` delimiters. An equation without LaTeX SHALL appear as `[equation]` and keep its image. A text block that is only an equation number, right after an untagged equation, SHALL become that equation's `\tag`.
 
 #### Scenario: Equation with a where-clause
 - **WHEN** "The estimator is defined as" is followed by an equation and then "where n is the sample size."
@@ -162,9 +178,17 @@ A display equation SHALL form one atomic group with its introducing text and its
 - **WHEN** the preceding paragraph ends with a full stop
 - **THEN** only its last sentence joins the equation group and the rest of the paragraph may be packed separately
 
+#### Scenario: Lead-in after another equation
+- **WHEN** an equation is followed by "where S is the sample. Fourier transform of Eq 3 reveals:" and another equation
+- **THEN** "Fourier transform of Eq 3 reveals:" starts the second equation's group and the where-sentence stays with the first
+
 #### Scenario: Continuation detection
 - **WHEN** the text after an equation starts with a lowercase letter or with `where`, `with`, `here`, `in which`, `for`, `and` or `such that`
 - **THEN** it joins the equation group; otherwise it does not
+
+#### Scenario: Equation number as text
+- **WHEN** an untagged equation is followed by a text block "(13a)" and the equation `\tag{13b}`
+- **THEN** the first equation's LaTeX ends with `\tag{13a}` and both form one run labelled `13a` and `13b`
 
 #### Scenario: Image-only equation
 - **WHEN** an equation block has empty content and an `image_source`
@@ -187,7 +211,11 @@ Theorem-like statements (with their following text and equations) SHALL be units
 
 #### Scenario: HTML table with spans
 - **WHEN** a table's content is HTML with `rowspan` or `colspan`
-- **THEN** its chunk text is the caption followed by a Markdown pipe table in which spanned cells repeat their text
+- **THEN** its chunk text is the caption followed by a Markdown pipe table in which a spanned cell's text stands once, in the first cell it covers
+
+#### Scenario: Group row over the column header
+- **WHEN** a table's first row holds `Variance` spanning five columns and its second row the column names `AEE`, `3PE`, …
+- **THEN** the Markdown header is the row of column names and the group row follows it as the first body row
 
 #### Scenario: Oversized table
 - **WHEN** a table exceeds `max_chars`
@@ -213,6 +241,10 @@ In-text references to equations, figures and tables that exist in the same docum
 - **WHEN** a chunk says "substituting Eq. (3) gives" and equation `\tag{3}` is on another page
 - **THEN** `chunk.references` contains `{kind: "equation", label: "3", page, text}` with that equation's LaTeX
 
+#### Scenario: Lists and forms without a period
+- **WHEN** a chunk says "Tables 1 and 2", "Figs. 3–5", "Fig 2" and "Eq 10", and the document has equations `\tag{10a}` and `\tag{10b}`
+- **THEN** `chunk.references` names Tables 1 and 2, Figures 3, 4 and 5, Figure 2 and Equations 10a and 10b
+
 #### Scenario: Unknown label
 - **WHEN** a chunk mentions "Figure 9" and no caption starts with "Figure 9"
 - **THEN** no reference is recorded
@@ -222,7 +254,7 @@ When `[enrichment]` is configured, sync SHALL generate text for each configured 
 
 #### Scenario: Cache key
 - **WHEN** an output is generated
-- **THEN** it is stored at `<cache_dir>/enrichment/<sha256>.json`, keyed by base URL, model, prompt version, target, input text and context window
+- **THEN** it is stored at `<cache_dir>/enrichment/<sha256>.json`, keyed by the model's `cache_as` name (else its ID), reasoning effort, prompt version, target, input text and context window
 
 #### Scenario: Re-sync after a fingerprint change
 - **WHEN** an attachment is re-indexed with unchanged chunks and enrichment settings
@@ -231,6 +263,14 @@ When `[enrichment]` is configured, sync SHALL generate text for each configured 
 #### Scenario: Chat endpoint fails
 - **WHEN** a chat request fails or times out
 - **THEN** the attachment fails, its existing points are unchanged and other attachments continue
+
+#### Scenario: Another name of the same model
+- **WHEN** `[models.fast].model` changes from `{ id = "m", cache_as = "m" }` to `{ id = "m:flex", cache_as = "m" }`, or the model's `base_url` changes
+- **THEN** no cached output is requested again and no attachment is re-indexed
+
+#### Scenario: Output under the old key
+- **WHEN** an output exists only under the key that included the base URL
+- **THEN** sync uses it and moves it to the new key
 
 ### Requirement: Points SHALL carry Zotero desktop links
 `links` SHALL hold `item`, a `zotero://select` link to the parent item; `pdf`, a `zotero://open-pdf` link to the attachment; and `pages`, one `zotero://open-pdf` link with `?page=N` per entry of `chunk.pages`, in the same order. The library part SHALL be `library` for a user library and `groups/{library_id}` for a group library.
@@ -281,7 +321,7 @@ An index with a document-level vector SHALL hold one document point per regular 
 - **THEN** its `index.usage.enrichment` holds a `context` and a `figures` entry
 
 ### Requirement: Filter field paths SHALL be indexed
-Every payload path of a filter field SHALL have a payload index of its field's type in the constant index list: besides the existing indexes, integer on `chunk.pages` and `element.page`, datetime on `zotero.parent_item.dateAdded`, and full-text on `zotero.parent_item.title`, `.publicationTitle`, `.proceedingsTitle`, `.bookTitle`, `chunk.heading_path` and `element.heading_path`. Missing indexes SHALL be created on existing collections without re-embedding.
+Every payload path of a filter field SHALL have a payload index of its field's type in the constant index list: besides the existing indexes, integer on `chunk.pages` and `element.page`, datetime on `zotero.parent_item.dateAdded`, and full-text on `zotero.parent_item.title`, `.publicationTitle`, `.proceedingsTitle`, `.bookTitle`, `.repository`, `chunk.heading_path` and `element.heading_path`. Missing indexes SHALL be created on existing collections without re-embedding.
 
 #### Scenario: Existing collection
 - **WHEN** `index sync` runs against a collection created before these indexes
@@ -315,3 +355,29 @@ An index with an element-level vector SHALL hold one point per display-equation 
 #### Scenario: Grouping key
 - **WHEN** an equation of chunk 4 is indexed
 - **THEN** its `index.chunk_id` equals the point ID of chunk 4, computed without a lookup
+
+### Requirement: Front matter SHALL form its own section
+When no heading precedes a document's first `doc_title`, the blocks before the first heading of the title's page, or before an `Abstract` or `Summary` heading after it on that page, and never past that page, SHALL be front matter: one section with an empty heading path in which `doc_title` and `paragraph_title` blocks are text. Front-matter chunks SHALL be embedded and get no `context` enrichment.
+
+#### Scenario: Journal front page
+- **WHEN** page 1 holds "RESEARCH ARTICLE", the title, the authors, a heading "OPEN ACCESS" with the citation box, then "Abstract" and "1 Introduction"
+- **THEN** the front-matter chunks hold the label, the title, the authors, "OPEN ACCESS" and the citation box, with an empty heading path, and the abstract's chunk has heading path `["Abstract"]`
+
+#### Scenario: No heading on the title page
+- **WHEN** page 1 holds the title and the authors and page 2 starts with body text
+- **THEN** only page 1 is front matter
+
+### Requirement: Figures and tables SHALL belong to the chunk that mentions them
+A figure or table mentioned in the prose of exactly one chunk (not in a bibliography, caption or table) SHALL be held by that chunk: its point's `index.chunk_id` and `element.heading_path`, and that chunk's `element_descriptions`. The chunk it stood in SHALL keep its text and follow that chunk, under its heading path. Equations, and elements mentioned in no or several chunks, SHALL stay where they stand.
+
+#### Scenario: Table placed on another page
+- **WHEN** Table 1 floats to page 5 under "3.3.3" and only a chunk of "4.2" mentions it ("Tables 1 and 2 report the results")
+- **THEN** Table 1's element point carries that chunk's ID and heading path, and the table's chunk follows that chunk with the heading path of "4.2"
+
+#### Scenario: Mentioned in two chunks
+- **WHEN** Figure 5 is mentioned in chunks of sections 4.2 and 4.4
+- **THEN** its element point keeps the chunk of its caption
+
+#### Scenario: Mention in another caption
+- **WHEN** Table 2's caption says "Same notation as Table 1"
+- **THEN** that mention does not count for Table 1

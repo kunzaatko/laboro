@@ -117,7 +117,7 @@ Keys SHALL be the field names of one table in code, each with a type (keyword, k
 
 #### Scenario: Publication
 - **WHEN** a filter matches `publication` with text `vision`
-- **THEN** items whose `publicationTitle`, `proceedingsTitle` or `bookTitle` contains the word match
+- **THEN** items whose `publicationTitle`, `proceedingsTitle`, `bookTitle` or `repository` contains the word match
 
 #### Scenario: Payload path as key
 - **WHEN** a filter uses the key `zotero.parent_item.year`
@@ -151,3 +151,21 @@ A chunk hit of a profile with element prefetches SHALL include `matched`: the el
 #### Scenario: Figure match
 - **WHEN** figure 5 of attachment `ATT12345` matches a query
 - **THEN** the hit of its chunk lists it in `matched` with its caption and `laboro://attachments/ATT12345/images/…`
+
+### Requirement: Model requests SHALL back off when rate-limited
+Embedding, rerank and enrichment requests SHALL retry transport errors, HTTP 429 and 5xx up to five times with capped exponential backoff and full jitter, waiting at least the response's `Retry-After`. A `Retry-After` over one minute SHALL fail the request at once. Other statuses SHALL fail at once.
+
+#### Scenario: A burst of searches hits the reranker's limit
+- **WHEN** the reranker answers 429 twice and then succeeds
+- **THEN** the search returns its hits
+
+#### Scenario: The limit persists
+- **WHEN** the reranker answers 429 to all six attempts
+- **THEN** the search fails with the rate limit named
+
+### Requirement: A profile SHALL be unavailable only for what it needs
+When an embedding endpoint's or reranker's `api_key_env` variable is not set, the profiles that use it SHALL be unavailable with that reason, and the other profiles SHALL run. Searching an unavailable profile SHALL fail with the reason before any request.
+
+#### Scenario: The reranker key is missing
+- **WHEN** the variable of the reranker of profile `reranked` is not set
+- **THEN** `reranked` fails naming the variable, and a profile without a reranker searches

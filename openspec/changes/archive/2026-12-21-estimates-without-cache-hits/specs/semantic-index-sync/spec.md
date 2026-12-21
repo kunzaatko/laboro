@@ -15,6 +15,10 @@ Extraction's time left SHALL be the end of its timeline from measured phases. En
 - **WHEN** 32 chunks come from the cache and 32 are embedded in 16 s
 - **THEN** the embedding time left is computed from 0.5 s per chunk
 
+#### Scenario: Documents not chunked yet
+- **WHEN** one of ten documents has been enriched with 4 requests at 10 s each and nothing is queued
+- **THEN** the enrichment bar shows `4/≈40` and 6 minutes left
+
 ### Requirement: Items in flight SHALL be listed with their stages
 Below the bars, the terminal display SHALL list the documents in flight in queue order, each with a spinner, a clock since queued, its title in italics fitted to the width, its pages and each stage's state: extraction as `queued`, `uploading`, `extracting`, `downloading`, then `extracted ✓`; others as `enriching 10/30`, with a total final when the stage starts. A finished document SHALL show a check mark, stop its clock, fade and leave the list; the list SHALL fit the terminal height.
 
