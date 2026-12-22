@@ -892,7 +892,8 @@ impl ZoteroLibraryTools {
                        a Zotero prompt; if the user denies it, the call fails and nothing is written), else to \
                        the web API; `context.source` names the API written to. Answers are cached for 7 days, so \
                        a preview followed by `add: true` looks each \
-                       identifier up once; `refresh: true` asks the translation server again.")]
+                       identifier up once; `refresh: true` asks the translation server again. Translators can \
+                       return wrong or malformed metadata: review it before adding.")]
     async fn zotero_lookup_identifier(
         &self,
         Parameters(params): Parameters<LookupIdentifierParams>,
@@ -960,7 +961,8 @@ impl ZoteroLibraryTools {
                        call fails and nothing is written), else to the web API; each item's version is read from \
                        the API written to, and `context.source` names it. Answers are cached for 7 \
                        days, so a preview followed by `apply: true` looks each identifier up once; \
-                       `refresh: true` asks the translation server again.")]
+                       `refresh: true` asks the translation server again. Translators can return wrong or \
+                       malformed metadata: review the preview before applying.")]
     async fn zotero_enrich_items(
         &self,
         Parameters(params): Parameters<EnrichItemsParams>,
