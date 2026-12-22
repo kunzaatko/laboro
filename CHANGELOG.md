@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.23.0](https://github.com/kunzaatko/laboro/compare/v0.22.1...v0.23.0) - 2026-12-22
+
+### Features
+- *(mcp)* Log tool calls and resource reads on request by [@kunzaatko](https://github.com/kunzaatko)
+
+### Refactoring
+- *(mcp)* Write call log arguments and results as nested JSON by [@kunzaatko](https://github.com/kunzaatko)
+- *(mcp)* [**breaking**] Write tools take no versions by [@kunzaatko](https://github.com/kunzaatko)
+
+### Specifications
+- Archive mcp-call-log by [@kunzaatko](https://github.com/kunzaatko)
+- Archive write-versions by [@kunzaatko](https://github.com/kunzaatko)
+
+### Documentation
+- *(mcp)* Ask agents to review translated metadata by [@kunzaatko](https://github.com/kunzaatko)
+
 ## [0.22.1](https://github.com/kunzaatko/laboro/compare/v0.22.0...v0.22.1) - 2026-12-21
 
 ### Features
