@@ -6,21 +6,6 @@ Define the MCP write tools for Zotero mutations using the web API: `zotero_write
 
 ## Requirements
 
-### Requirement: Metadata edits SHALL support optimistic concurrency controls
-Mutations of existing objects SHALL require an expected version, interpreted by the backend that writes (local and web versions are unrelated); creates MAY take an expected library version. Successful writes SHALL return the new version and `context.source`; mismatches SHALL return a conflict naming the object, the expected version, the writing backend's current version when available, and retry guidance.
-
-#### Scenario: Caller supplies an expected version for an update
-- **WHEN** the caller includes the required write precondition for a mutation of an existing Zotero object
-- **THEN** the MCP forwards that precondition to the selected backend and reports the resulting updated version context and `context.source` on success
-
-#### Scenario: Version mismatch occurs during an update
-- **WHEN** the selected backend rejects a mutation because the target changed since the supplied expected version, or the version came from the other backend
-- **THEN** the MCP returns a structured conflict response with the writing backend's current version that indicates the update must be retried with fresh version information
-
-#### Scenario: Caller creates objects with a library-wide precondition
-- **WHEN** a caller requests one or more create operations and also supplies an expected library version
-- **THEN** the MCP applies that create-time precondition to the write request rather than ignoring it
-
 ### Requirement: Partial-update semantics SHALL be first-class
 The system SHALL provide a partial metadata update flow that modifies only the fields explicitly supplied by the caller.
 
@@ -74,26 +59,20 @@ The v1 `zotero_write_items` operation contract SHALL support at least these fiel
 
 - `create_item.item`
 - `patch_item.item_key`
-- `patch_item.expected_version`
 - `patch_item.changes.fields`
 - `trash_item.item_key`
-- `trash_item.expected_version`
 - `create_note.parent_item_key`
 - `create_note.note_html`
 - `patch_note.note_key`
-- `patch_note.expected_version`
 - `patch_note.note_html`
 - `update_tags.item_key`
-- `update_tags.expected_version`
 - `update_tags.add`
 - `update_tags.remove`
 - `update_tags.set`
 - `update_relations.item_key`
-- `update_relations.expected_version`
 - `update_relations.add`
 - `update_relations.remove`
 - `update_collections.item_key`
-- `update_collections.expected_version`
 - `update_collections.add`
 - `update_collections.remove`
 - `update_collections.set`
@@ -110,13 +89,10 @@ The v1 `zotero_write_collections` operation contract SHALL support at least thes
 - `create_collection.name`
 - `create_collection.parent_collection_key`
 - `rename_collection.collection_key`
-- `rename_collection.expected_version`
 - `rename_collection.name`
 - `reparent_collection.collection_key`
-- `reparent_collection.expected_version`
 - `reparent_collection.parent_collection_key`
 - `trash_collection.collection_key`
-- `trash_collection.expected_version`
 
 `zotero_write_attachments` SHALL support exactly these v1 operation discriminators:
 
@@ -130,16 +106,13 @@ The v1 `zotero_write_attachments` operation contract SHALL support at least thes
 - `attach_file.file_path`
 - `attach_file.title`
 - `replace_file.attachment_key`
-- `replace_file.expected_version`
 - `replace_file.file_path`
 - `trash_attachment.attachment_key`
-- `trash_attachment.expected_version`
 
 `options` SHALL support at least:
 
 - `atomic`
 - `dry_run`
-- `expected_library_version`
 
 When both `set` and incremental `add` or `remove` fields are present for the same logical mutation, the MCP SHALL reject the request as invalid rather than guessing precedence.
 
@@ -181,8 +154,6 @@ When an operation succeeds, its result SHALL include `new_version` when Zotero p
 
 When an operation conflicts, its result SHALL include at least:
 
-- `expected_version`
-- `server_version` when available
 - `message`
 - `retryable`
 
@@ -191,8 +162,8 @@ When an operation conflicts, its result SHALL include at least:
 - **THEN** the MCP returns the individual outcome for each operation and does not collapse the batch into an opaque success or failure message
 
 #### Scenario: Caller receives a conflict outcome
-- **WHEN** one operation in a batch fails because the expected version is stale
-- **THEN** that operation's structured result carries the expected version, server version when available, and retry guidance alongside the successful results of the other operations
+- **WHEN** one operation in a batch conflicts because its object changed while it was written
+- **THEN** that operation's structured result carries retry guidance alongside the successful results of the other operations
 
 ### Requirement: Attachment writes SHALL be first-class
 The system SHALL provide `zotero_write_attachments` as a first-class write tool for attachment/file workflows.
@@ -276,3 +247,14 @@ A `patch_item` whose fields set `parentItem` SHALL move an attachment or note: a
 #### Scenario: Attach, then move
 - **WHEN** a caller attaches a file and then patches the attachment with the returned `new_version`
 - **THEN** the patch succeeds
+
+### Requirement: Laboro SHALL supply the versions of written objects
+Write tools SHALL take no versions. Laboro SHALL read each existing object's current version from the backend that writes and write against it; creates SHALL carry no library precondition. Successful writes SHALL return the new version and `context.source`; an object that changed between that read and the write SHALL return a conflict naming the object, with retry guidance.
+
+#### Scenario: An agent patches an item it read earlier
+- **WHEN** an agent patches an item that changed since the agent read it
+- **THEN** Laboro writes against the item's current version in the writing backend and the patch succeeds
+
+#### Scenario: The item changes during the write
+- **WHEN** the writing backend rejects a mutation because the object changed after Laboro read its version
+- **THEN** that operation's result is a conflict that tells the agent to retry, and nothing is retried through the other backend
