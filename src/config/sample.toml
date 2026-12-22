@@ -15,6 +15,7 @@ transport = "stdio"                    # stdio | http
 bind = "127.0.0.1:23120"               # http: a loopback address
 path = "/mcp"                          # http: the endpoint path
 max_response_chars = 20000             # longest document, section or page read (at least 1000)
+log_calls = false                      # log tool calls and resource reads to <cache_dir>/mcp-calls.jsonl
 
 [storage]
 # cache_dir = "/path/to/cache"         # default: the platform cache directory

@@ -199,6 +199,17 @@ tracing-subscriber = { version = "0.3", features = [
   "registry",
 ] }
 
+# The MCP call log's file writer: an appending file appender behind a non-blocking
+# worker thread, so tool handlers never block on file I/O (AGENTS.md async policy).
+# The standard companion of `tracing-subscriber` for file output; it brings
+# `crossbeam-channel`, `symlink` and `time` (with its small helper crates). Lines are
+# serialised with serde_json, so arguments and results stay nested objects.
+tracing-appender = "0.2"
+
+# The HTTP request parts rmcp hands each request (`http::request::Parts`), read for the
+# `mcp-session-id` of a call in the MCP call log. Already in Cargo.lock via rmcp/axum.
+http = "1"
+
 # Same-directory temporary files for atomic cache publication (temp + fsync + rename).
 tempfile = "3.27"
 

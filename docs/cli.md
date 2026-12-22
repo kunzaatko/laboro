@@ -79,6 +79,7 @@ Usage: laboro mcp [OPTIONS]
 | `--transport <TRANSPORT>` | Transport; overrides `[mcp].transport` (`stdio`, `http`) |
 | `--bind <ADDR>` | Loopback address for HTTP, e.g. `127.0.0.1:23120`; overrides `[mcp].bind` |
 | `--scope <COLLECTION>...` | Limit the server to this collection (key or unique name) and its subcollections; repeatable. Default: `LABORO_MCP_SCOPE` (comma-separated) |
+| `--log-calls` | Log every tool call and resource read to `<cache_dir>/mcp-calls.jsonl`; also `[mcp].log_calls` |
 | `--write-backend <BACKEND>` | Where writes go; overrides `[zotero].write_backend` (`auto`, `local`, `web`) |
 
 ## `laboro index`

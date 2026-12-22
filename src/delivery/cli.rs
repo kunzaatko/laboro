@@ -105,6 +105,9 @@ pub(crate) struct McpArgs {
     /// repeatable. Default: `LABORO_MCP_SCOPE` (comma-separated).
     #[arg(long, value_name = "COLLECTION", add = ArgValueCompleter::new(completion::collections))]
     pub(crate) scope: Vec<String>,
+    /// Log every tool call and resource read to `<cache_dir>/mcp-calls.jsonl`; also `[mcp].log_calls`.
+    #[arg(long)]
+    pub(crate) log_calls: bool,
     #[command(flatten)]
     pub(crate) write_backend: WriteBackendArg,
 }
@@ -574,7 +577,8 @@ fn print_header(
 /// Run the MCP server until the transport closes (stdio) or Ctrl-C (HTTP).
 async fn run_mcp(source: ConfigSource, args: McpArgs) -> anyhow::Result<std::process::ExitCode> {
     let resolved = load_config(source)?;
-    let transport = resolved.mcp().with_overrides(args.transport, args.bind)?;
+    let mut transport = resolved.mcp().with_overrides(args.transport, args.bind)?;
+    transport.log_calls |= args.log_calls;
     let scope = mcp_scope(args.scope, std::env::var(SCOPE_ENV).ok());
     mcp::serve(resolved, args.write_backend.write_backend, transport, &scope).await?;
     Ok(std::process::ExitCode::SUCCESS)

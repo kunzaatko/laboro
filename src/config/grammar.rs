@@ -161,6 +161,9 @@ pub(crate) struct McpRaw {
     /// The most characters one content response (a document, a section, pages) returns.
     #[serde(default = "default_max_response_chars")]
     pub(crate) max_response_chars: usize,
+    /// Log every tool call and resource read to `<cache_dir>/mcp-calls.jsonl`.
+    #[serde(default)]
+    pub(crate) log_calls: bool,
 }
 
 impl Default for McpRaw {
@@ -170,6 +173,7 @@ impl Default for McpRaw {
             bind: default_mcp_bind(),
             path: default_mcp_path(),
             max_response_chars: default_max_response_chars(),
+            log_calls: false,
         }
     }
 }

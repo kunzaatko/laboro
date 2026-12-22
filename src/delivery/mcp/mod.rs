@@ -5,6 +5,7 @@
 //! This sub-hierarchy is the delivery boundary's MCP surface; it adapts shared
 //! [`crate::zotero`] services and must not be imported by `zotero`.
 
+mod call_log;
 pub(crate) mod models;
 pub(crate) mod reading;
 pub(crate) mod resources;
