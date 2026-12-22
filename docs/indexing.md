@@ -107,7 +107,7 @@ contacts neither MinerU nor an embedding endpoint. A refused recreation counts
 in its `refused-deletions` and makes it exit non-zero.
 
 A rebuild re-parses nothing and, thanks to the embedding cache
-(`<cache_dir>/embeddings`, keyed by the endpoint and the exact text), sends no
+(`<cache_dir>/embeddings`, keyed by the model, its dimensions and the exact text), sends no
 embedding request for texts embedded before: on the test library, a rebuild of
 two indexes took 6 seconds instead of 2.5 minutes. While a collection is being
 recreated, search finds only what is written so far. Before deleting or
@@ -185,15 +185,22 @@ keeps it whole.
 
 ```text
 + index           main         Diffusion models for inverse problems [MNOP3456] (needs extraction)
-~ reindex         main         Structured illumination microscopy [ABCD1234]
+~ reindex         main         Structured illumination microscopy [ABCD1234] content or settings changed
+~ update-metadata main         Attention is all you need [IJKL9012] metadata changed
 = unchanged       main         Neural radiance fields for view synthesis [EFGH5678]
+= skip                         Supplementary data [YZAB3456] (not an indexable PDF or file unavailable)
 - delete          main         Gaussian splatting [QRST7890] in trash
 + documents       main         2 to write, 0 with stale points, 17 unchanged
 - delete          main         Gaussian splatting [UVWX1234] document, in trash
-Totals (dry run): indexed=1 reindexed=1 updated-metadata=0 unchanged=1 skipped=0 documents=2 deleted=2 failed=0 refused-deletions=0
+Totals (dry run): indexed=1 reindexed=1 updated-metadata=1 unchanged=1 skipped=1 documents=2 deleted=2 failed=0 refused-deletions=0
 ```
 
-A real run prints the same `delete` rows as it removes the points. The reason
+A `reindex` row says why: `embedding changed` (the index's embedding models
+differ from its points') or `content or settings changed` (the PDF, its
+extraction, chunking, enrichment or vectors); `update-metadata` says
+`metadata changed` or `stale points`. A real run prints one row per attachment
+in the same columns, with its point count or `ok` and the time taken, and the
+same `delete` rows as it removes the points. The reason
 is `in trash`, `excluded`, `not in library` (`--all` only) or, for a document
 point, the same prefixed with `document,`, or `document, no longer qualifies`
 (no title, or not a regular item).

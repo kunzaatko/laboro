@@ -209,8 +209,8 @@ again. A hosted model
 receives your papers' text, and for figures their images.
 
 Requests use temperature 0 and are cached in `<cache_dir>/enrichment`, keyed by
-the target, the model's URL and name, the prompt version, the window and the
-input (with the image bytes), so indexes share descriptions, a re-index with the
+the target, the model name (or its `cache_as`), the reasoning effort, the prompt
+version, the window and the input (with the image bytes), so indexes share descriptions, a re-index with the
 same settings costs nothing, and changing one target's model regenerates only
 that target. A failed request fails that attachment, which the next sync
 retries.

@@ -226,7 +226,7 @@ vector, or changing a dense vector's size, changes the collection's schema:
 --index NAME`, which recreates the collection and fills it, mostly from the
 caches.
 
-The provider and the model name are part of the caches and fingerprints. To
+The model name is part of the caches and fingerprints. To
 switch between names of the same model (a cheaper `:flex` tier, a local copy)
 without re-indexing, give it a cache name:
 `model = { id = "deepseek-v4.1-flash:flex", cache_as = "deepseek-v4.1-flash" }`

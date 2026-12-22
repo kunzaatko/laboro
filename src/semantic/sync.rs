@@ -105,6 +105,11 @@ fn is_deferred(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| cause.is::<Deferred>())
 }
 
+/// A row's title: the item's title, or `(untitled)`.
+fn untitled(title: Option<&str>) -> String {
+    safe_text(title.unwrap_or("(untitled)"))
+}
+
 /// The fixed columns of a plan row: the action and the index.
 fn plan_head(action: &str, index: &str) -> String {
     format!("{action:<15} {index:<12}")
@@ -122,7 +127,7 @@ fn removal_rows(
         progress.row(&Row {
             change: Change::Delete,
             head: plan_head("delete", index),
-            title: indexed.get(key).and_then(|entry| entry.title.as_deref()).map(safe_text),
+            title: Some(untitled(indexed.get(key).and_then(|entry| entry.title.as_deref()))),
             tail: format!("[{key}] {}", why(key)),
         });
     }
@@ -538,21 +543,32 @@ impl Outcome {
     /// The result row: no secrets and no local paths. Its change is `+` when every index was new,
     /// `=` when none changed, `!` when one failed and `~` otherwise.
     pub(crate) fn row(&self) -> Row {
+        // One index: its action and name are the row's head; several: each names its own.
+        let single = self.indexes.len() == 1;
         let details: Vec<String> = self
             .indexes
             .iter()
             .map(|outcome| {
                 let detail = match (&outcome.result, outcome.action) {
-                    (Err(error), _) => format!(" FAILED: {}", safe_text(error)),
+                    (Err(error), _) => format!("FAILED: {}", safe_text(error)),
                     (Ok(_), Action::Deferred) => String::new(),
-                    (Ok(points), action) if action.needs_embedding() => {
-                        format!(" {}", crate::format::counted(*points as u64, "point"))
-                    }
-                    (Ok(_), _) => " ok".to_owned(),
+                    (Ok(points), action) if action.needs_embedding() => crate::format::counted(*points as u64, "point"),
+                    (Ok(_), _) => "ok".to_owned(),
                 };
-                format!("{}: {}{detail}", outcome.index, outcome.action.label())
+                if single {
+                    detail
+                } else {
+                    format!("{}: {} {detail}", outcome.index, outcome.action.label()).trim_end().to_owned()
+                }
             })
+            .filter(|detail| !detail.is_empty())
             .collect();
+        let labels: BTreeSet<&str> = self.indexes.iter().map(|outcome| outcome.action.label()).collect();
+        let names: Vec<&str> = self.indexes.iter().map(|outcome| outcome.index.as_str()).collect();
+        let action = match labels.len() {
+            1 => labels.first().copied().unwrap_or_default(),
+            _ => "update",
+        };
         let enrichment = self
             .enrichment
             .map(|stats| {
@@ -571,16 +587,16 @@ impl Outcome {
             Some(first) if changes.all(|change| change == first) => first,
             Some(_) => Change::Modify,
         };
+        let details = if details.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", details.join("; "))
+        };
         Row {
             change,
-            head: String::new(),
+            head: plan_head(action, &names.join(",")),
             title: Some(safe_text(&self.title)),
-            tail: format!(
-                "[{}] {}{enrichment} ({})",
-                self.attachment_key,
-                details.join("; "),
-                crate::format::duration(self.elapsed)
-            ),
+            tail: format!("[{}]{details}{enrichment} ({})", self.attachment_key, crate::format::duration(self.elapsed)),
         }
     }
 }
@@ -720,6 +736,21 @@ struct IndexAction {
     cache_only: bool,
     /// The stored parent hash differs.
     parent_changed: bool,
+    /// The index's embedding space differs from its points'.
+    space_changed: bool,
+}
+
+impl IndexAction {
+    /// Why the attachment is re-indexed or updated, as far as the stored points tell.
+    const fn reason(&self) -> &'static str {
+        match self.action {
+            Action::Reindex if self.space_changed => "embedding changed",
+            Action::Reindex => "content or settings changed",
+            Action::UpdateMetadata if self.parent_changed => "metadata changed",
+            Action::UpdateMetadata => "stale points",
+            Action::Index | Action::Unchanged | Action::Deferred => "",
+        }
+    }
 }
 
 struct Planned<'a> {
@@ -851,8 +882,10 @@ pub(crate) fn classify_targets<'a>(
         settings.indexes.iter().map(|index| settings.attachment_definitions(index)).collect();
     // An index whose points were embedded in another space is planned only with `update`.
     let mut planned_indexes = vec![true; settings.indexes.len()];
+    let mut changed_spaces = vec![false; settings.indexes.len()];
     for (position, config) in settings.indexes.iter().enumerate() {
         let changed = states.get(position).is_some_and(|state| space_changed(state, &settings.space(config)));
+        changed_spaces[position] = changed;
         if changed && !update {
             planned_indexes[position] = false;
             classification.space_changed.push(config.name.clone());
@@ -874,8 +907,8 @@ pub(crate) fn classify_targets<'a>(
                 classification.skipped += 1;
                 classification.notes.push(Ok(Row {
                     change: Change::Same,
-                    head: "skip".to_owned(),
-                    title: None,
+                    head: plan_head("skip", ""),
+                    title: Some(untitled(row.parent_title.as_deref())),
                     tail: format!("[{}] (not an indexable PDF or file unavailable)", row.attachment_key),
                 }));
             }
@@ -898,6 +931,7 @@ pub(crate) fn classify_targets<'a>(
                     cache_only: action == Action::Reindex && !update,
                     parent_changed: indexed
                         .is_some_and(|indexed| indexed.parent_hashes != BTreeSet::from([parent_hash.clone()])),
+                    space_changed: changed_spaces[position],
                     action,
                     fingerprint,
                 }
@@ -1235,16 +1269,20 @@ pub(crate) async fn run(
                 progress.row(&Row {
                     change: index.action.change(),
                     head: plan_head(index.action.label(), &settings.indexes[index.index].name),
-                    title: Some(safe_text(item.row.parent_title.as_deref().unwrap_or("(untitled)"))),
-                    tail: format!(
-                        "[{}]{}",
-                        item.row.attachment_key,
+                    title: Some(untitled(item.row.parent_title.as_deref())),
+                    tail: [
+                        format!("[{}]", item.row.attachment_key),
+                        index.reason().to_owned(),
                         if index.action.needs_embedding() && !item.row.is_cached() {
-                            " (needs extraction)"
+                            "(needs extraction)".to_owned()
                         } else {
-                            ""
-                        }
-                    ),
+                            String::new()
+                        },
+                    ]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" "),
                 });
                 summary.count(index.action);
             }
@@ -2408,6 +2446,7 @@ pub(super) async fn compose_points(
         action: Action::Index,
         cache_only: false,
         parent_changed: false,
+        space_changed: false,
     };
     let (results, _) = composer.embed(0, structured.to_vec(), images, &target, &[&action]).await?;
     let mut points = results.into_iter().next().context("one index")?.1?;
@@ -2812,6 +2851,23 @@ mod tests {
     }
 
     #[test]
+    fn plan_rows_say_why_an_attachment_is_reindexed() {
+        let action = |action, parent_changed, space_changed| IndexAction {
+            index: 0,
+            fingerprint: String::new(),
+            action,
+            cache_only: false,
+            parent_changed,
+            space_changed,
+        };
+        assert_eq!(action(Action::Reindex, false, true).reason(), "embedding changed");
+        assert_eq!(action(Action::Reindex, true, false).reason(), "content or settings changed");
+        assert_eq!(action(Action::UpdateMetadata, true, false).reason(), "metadata changed");
+        assert_eq!(action(Action::UpdateMetadata, false, false).reason(), "stale points");
+        assert_eq!(action(Action::Index, false, false).reason(), "");
+    }
+
+    #[test]
     fn outcome_lines_are_single_line_and_name_each_index() {
         let ok = Outcome {
             title: "A\nTitle".into(),
@@ -2824,7 +2880,7 @@ mod tests {
             enrichment: None,
             elapsed: Duration::from_millis(1500),
         };
-        assert_eq!(ok.row().to_string(), "+ A Title [ABCD2345] main: index 12 points (1.5s)");
+        assert_eq!(ok.row().to_string(), "+ index           main         A Title [ABCD2345] 12 points (1.5s)");
         let mixed = Outcome {
             indexes: vec![
                 IndexOutcome {
@@ -2846,8 +2902,8 @@ mod tests {
         };
         assert_eq!(
             mixed.row().to_string(),
-            "! A Title [ABCD2345] main: reindex 12 points; small: update-metadata FAILED: boom bad \
-             (enrichment: 3 requests, 9 cached) (1.5s)"
+            "! update          main,small   A Title [ABCD2345] main: reindex 12 points; small: update-metadata \
+             FAILED: boom bad (enrichment: 3 requests, 9 cached) (1.5s)"
         );
         let new_and_changed = Outcome {
             indexes: vec![
@@ -2908,8 +2964,8 @@ mod tests {
         removal_rows(&rows, "main", &keys, &indexed, unqualified_reason(&withdrawn));
         let rows = rows.0.into_inner().expect("lock");
         assert!(rows[0].ends_with("main         A Paper [TRASHED1] document, in trash"), "{rows:?}");
-        assert!(rows[1].ends_with("main         [EXCLUDED] document, excluded"), "{rows:?}");
-        assert!(rows[2].ends_with("main         [UNTITLED] document, no longer qualifies"), "{rows:?}");
+        assert!(rows[1].ends_with("main         (untitled) [EXCLUDED] document, excluded"), "{rows:?}");
+        assert!(rows[2].ends_with("main         (untitled) [UNTITLED] document, no longer qualifies"), "{rows:?}");
         assert!(rows.iter().all(|row| row.starts_with('-')), "{rows:?}");
     }
 
@@ -3232,6 +3288,7 @@ mod tests {
                     action: Action::Index,
                     cache_only,
                     parent_changed: false,
+                    space_changed: false,
                 })
                 .collect();
             let indexes: Vec<&IndexAction> = actions.iter().collect();
@@ -3277,6 +3334,7 @@ mod tests {
                 action,
                 cache_only: false,
                 parent_changed: false,
+                space_changed: false,
             };
             let planned = [Planned {
                 row: &plan.rows[0],
