@@ -171,7 +171,7 @@ async fn batch_write_operations_apply_multiple_in_one_call(setup: Setup) {
 }
 write_test!(batch_write_operations_apply_multiple_in_one_call, local_write_integration => Local);
 
-async fn conflict_response_has_expected_structure(setup: Setup) {
+async fn batch_writes_against_the_current_version(setup: Setup) {
     let mut guard = setup.guard().await;
     let ws = setup.driver.write_service().await.expect("write service should be available");
     let key = guard.create_item("Conflict Structure Test").await.expect("Failed to create test item");
@@ -183,33 +183,24 @@ async fn conflict_response_has_expected_structure(setup: Setup) {
     };
     guard.patch_item(&key, version, patch).await.expect("first patch");
 
-    // Mutating with a stale version must surface a structured conflict outcome
-    // (status=Conflict, expected_version carried, retryable).
-    let patch_outcomes = ws
+    // A batch carries no versions: it writes against the item as it is now, not as first read.
+    let outcomes = ws
         .execute_item_operations(
             &[ItemOperation::UpdateTags {
                 item_key: key.clone(),
-                expected_version: version,
-                add: Some(vec!["conflict-test".to_string()]),
+                add: Some(vec!["current-version".to_string()]),
                 remove: None,
                 set: None,
             }],
             &WriteOptions::default(),
         )
         .await;
-
-    let outcome = &patch_outcomes[0];
-    assert_eq!(
-        outcome.status,
-        WriteOutcomeStatus::Conflict,
-        "Stale-version mutation should yield a Conflict outcome: {outcome:?}"
-    );
-    let conflict = outcome.conflict.as_ref().expect("conflict outcome should carry conflict detail");
-    assert_eq!(conflict.expected_version, version, "Conflict detail should echo the stale expected_version");
-    assert!(conflict.retryable, "Version conflicts are retryable with fresh version info");
+    assert_eq!(outcomes[0].status, WriteOutcomeStatus::Success, "the batch reads the version itself: {outcomes:?}");
+    let item = guard.get_item(&key).await.expect("read");
+    assert!(item.data.tags.iter().any(|tag| tag.tag == "current-version"), "the tag was added");
     guard.cleanup().await.expect("Cleanup should succeed");
 }
-write_test!(conflict_response_has_expected_structure, local_write_integration => Local);
+write_test!(batch_writes_against_the_current_version, local_write_integration => Local);
 
 async fn partial_update_modifies_only_patched_field(setup: Setup) {
     let mut guard = setup.guard().await;
@@ -352,22 +343,10 @@ async fn create_and_trash_item(setup: Setup) {
     let item = guard.get_item(&item_key).await.expect("Failed to read created item");
     assert!(!is_trashed(&item.data.deleted), "a new item is not in the trash");
 
-    let stale = ws
-        .execute_item_operations(
-            &[ItemOperation::TrashItem {
-                item_key: item_key.clone(),
-                expected_version: item.version - 1,
-            }],
-            &WriteOptions::default(),
-        )
-        .await;
-    assert_eq!(stale[0].status, WriteOutcomeStatus::Conflict, "a stale version must conflict: {stale:?}");
-
     let outcomes = ws
         .execute_item_operations(
             &[ItemOperation::TrashItem {
                 item_key: item_key.clone(),
-                expected_version: item.version,
             }],
             &WriteOptions::default(),
         )
@@ -494,15 +473,8 @@ async fn envelope_includes_per_operation_results(setup: Setup) {
     let ws = setup.driver.write_service().await.expect("write service");
     let collection = guard.collection_key().map(str::to_owned);
 
-    // A mixed batch: one create and one stale-version mutation (conflict). One outcome per
-    // operation with the correct per-op status, not a single aggregate result.
-    let b_key = guard.create_item("Envelope Item B").await.expect("create B");
-    let b_version = guard.get_item(&b_key).await.expect("read B").version;
-    let patch = types::ItemPatch {
-        title: Some(format!("{}: Envelope Item B moved on", guard.prefix())),
-        ..Default::default()
-    };
-    guard.patch_item(&b_key, b_version, patch).await.expect("move B on");
+    // A mixed batch: one create and one mutation of a missing item. One outcome per operation
+    // with the correct per-op status, not a single aggregate result.
 
     let create_a = ItemOperation::CreateItem {
         item: serde_json::json!({
@@ -511,14 +483,13 @@ async fn envelope_includes_per_operation_results(setup: Setup) {
             "collections": [collection]
         }),
     };
-    let conflict_op = ItemOperation::UpdateTags {
-        item_key: b_key.clone(),
-        expected_version: b_version,
+    let failing_op = ItemOperation::UpdateTags {
+        item_key: "BBBBBBBB".to_owned(),
         add: Some(vec!["envelope-tag".to_string()]),
         remove: None,
         set: None,
     };
-    let outcomes = ws.execute_item_operations(&[create_a, conflict_op], &WriteOptions::default()).await;
+    let outcomes = ws.execute_item_operations(&[create_a, failing_op], &WriteOptions::default()).await;
     if let Some(key) = outcomes[0].target_key.as_deref() {
         guard.track_item(key);
     }
@@ -527,10 +498,10 @@ async fn envelope_includes_per_operation_results(setup: Setup) {
     assert_eq!(outcomes[0].status, WriteOutcomeStatus::Success, "First op (create) should succeed: {outcomes:?}");
     assert_eq!(
         outcomes[1].status,
-        WriteOutcomeStatus::Conflict,
-        "Second op (stale mutation) should report a per-operation conflict: {outcomes:?}"
+        WriteOutcomeStatus::Error,
+        "Second op (missing item) should report a per-operation error: {outcomes:?}"
     );
-    assert!(outcomes[1].conflict.is_some(), "Per-operation conflict outcome should carry conflict detail");
+    assert!(outcomes[1].error_message.is_some(), "Per-operation error outcome should say why");
     guard.cleanup().await.expect("Cleanup should succeed");
 }
 write_test!(envelope_includes_per_operation_results, local_write_integration => Local);

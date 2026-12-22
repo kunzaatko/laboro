@@ -4,7 +4,7 @@ expression: definition
 ---
 {
   "name": "zotero_write_items",
-  "description": "Batch item mutations: create, patch, trash, notes, tags, relations, collection membership. Writes go to the local Zotero API when Zotero 10 or later runs and Laboro may write there, else to the web API; `context.source` names the API written to. Versions are per API: an `expected_version` must come from a read whose `context.source` is the API written to (local and web versions are unrelated; a version from the other API gets a conflict, which carries the current version of the API written to). The first local write may wait until the user allows Laboro in a Zotero prompt; if the user denies it, the call fails and nothing is written.",
+  "description": "Batch item mutations: create, patch, trash, notes, tags, relations, collection membership. Writes go to the local Zotero API when Zotero 10 or later runs and Laboro may write there, else to the web API; `context.source` names the API written to. Laboro reads each object's current version itself; a `conflict` outcome means the object changed while it was written: retry. The first local write may wait until the user allows Laboro in a Zotero prompt; if the user denies it, the call fails and nothing is written.",
   "inputSchema": {
     "$defs": {
       "ItemOperation": {
@@ -29,10 +29,6 @@ expression: definition
               "changes": {
                 "$ref": "#/$defs/PatchChanges"
               },
-              "expected_version": {
-                "format": "int64",
-                "type": "integer"
-              },
               "item_key": {
                 "type": "string"
               },
@@ -44,7 +40,6 @@ expression: definition
             "required": [
               "op",
               "item_key",
-              "expected_version",
               "changes"
             ],
             "type": "object"
@@ -52,10 +47,6 @@ expression: definition
           {
             "description": "Moves the item to Zotero's trash (restorable in Zotero), not a permanent delete.",
             "properties": {
-              "expected_version": {
-                "format": "int64",
-                "type": "integer"
-              },
               "item_key": {
                 "type": "string"
               },
@@ -66,8 +57,7 @@ expression: definition
             },
             "required": [
               "op",
-              "item_key",
-              "expected_version"
+              "item_key"
             ],
             "type": "object"
           },
@@ -93,10 +83,6 @@ expression: definition
           },
           {
             "properties": {
-              "expected_version": {
-                "format": "int64",
-                "type": "integer"
-              },
               "note_html": {
                 "type": "string"
               },
@@ -111,7 +97,6 @@ expression: definition
             "required": [
               "op",
               "note_key",
-              "expected_version",
               "note_html"
             ],
             "type": "object"
@@ -126,10 +111,6 @@ expression: definition
                   "array",
                   "null"
                 ]
-              },
-              "expected_version": {
-                "format": "int64",
-                "type": "integer"
               },
               "item_key": {
                 "type": "string"
@@ -159,8 +140,7 @@ expression: definition
             },
             "required": [
               "op",
-              "item_key",
-              "expected_version"
+              "item_key"
             ],
             "type": "object"
           },
@@ -174,10 +154,6 @@ expression: definition
                   "array",
                   "null"
                 ]
-              },
-              "expected_version": {
-                "format": "int64",
-                "type": "integer"
               },
               "item_key": {
                 "type": "string"
@@ -198,8 +174,7 @@ expression: definition
             },
             "required": [
               "op",
-              "item_key",
-              "expected_version"
+              "item_key"
             ],
             "type": "object"
           },
@@ -213,10 +188,6 @@ expression: definition
                   "array",
                   "null"
                 ]
-              },
-              "expected_version": {
-                "format": "int64",
-                "type": "integer"
               },
               "item_key": {
                 "type": "string"
@@ -246,8 +217,7 @@ expression: definition
             },
             "required": [
               "op",
-              "item_key",
-              "expected_version"
+              "item_key"
             ],
             "type": "object"
           }
@@ -296,14 +266,6 @@ expression: definition
             "default": false,
             "description": "If true, validate operations but do not execute them.",
             "type": "boolean"
-          },
-          "expected_library_version": {
-            "description": "Forward this library version as `If-Unmodified-Since-Version` for\nlibrary-wide optimistic concurrency on create operations.",
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
-            ]
           }
         },
         "type": "object"
@@ -407,31 +369,16 @@ expression: definition
       "WriteConflict": {
         "description": "Structured conflict detail from a version-mismatch outcome.",
         "properties": {
-          "expected_version": {
-            "description": "The version the caller supplied as the precondition.",
-            "format": "int64",
-            "type": "integer"
-          },
           "message": {
             "description": "Human-readable retry guidance.",
             "type": "string"
           },
           "retryable": {
-            "description": "Whether the caller may retry with fresh version information.",
+            "description": "Whether the caller may retry.",
             "type": "boolean"
-          },
-          "server_version": {
-            "description": "The current version in the API written to (`context.source`), if it sent one. Versions are\nper API: local and web versions of the same object are unrelated.",
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
-            ]
           }
         },
         "required": [
-          "expected_version",
-          "server_version",
           "message",
           "retryable"
         ],

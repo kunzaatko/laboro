@@ -354,6 +354,15 @@ async fn item_operations_keep_type_specific_fields() {
         when.method(PATCH).path("/users/0/items/PATCHAB2").json_body(fields.clone());
         then.status(204).header(LAST_MODIFIED_VERSION_HEADER, "7");
     });
+    let mut reads = Vec::new();
+    for key in ["PATCHAB2", "CHILDAB2"] {
+        let body =
+            serde_json::to_value(crate::zotero::test_fixtures::item(key, 6, "journalArticle", "T")).expect("item");
+        reads.push(server.mock(move |when, then| {
+            when.method(GET).path(format!("/users/0/items/{key}"));
+            then.status(200).header(LAST_MODIFIED_VERSION_HEADER, "6").json_body(body);
+        }));
+    }
     let driver = ZoteroDriver::new(
         &config_at(&server.base_url(), Some(api_key)),
         TransportEnablement {
@@ -372,14 +381,12 @@ async fn item_operations_keep_type_specific_fields() {
                 },
                 ItemOperation::PatchItem {
                     item_key: "PATCHAB2".to_owned(),
-                    expected_version: 5,
                     changes: crate::zotero::contracts::PatchChanges {
                         fields: fields.clone(),
                     },
                 },
                 ItemOperation::PatchItem {
                     item_key: "CHILDAB2".to_owned(),
-                    expected_version: 7,
                     changes: crate::zotero::contracts::PatchChanges {
                         fields: detach.clone(),
                     },
@@ -392,6 +399,7 @@ async fn item_operations_keep_type_specific_fields() {
     created.assert();
     patched.assert();
     detached.assert();
+    reads.iter_mut().for_each(httpmock::Mock::delete);
 
     // Typed reads keep them too.
     server.mock(|when, then| {

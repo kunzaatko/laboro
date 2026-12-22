@@ -778,10 +778,8 @@ impl ZoteroLibraryTools {
     #[tool(output_schema = schema_for_output::<WriteResultEnvelope>(), description = "Batch item mutations: create, patch, trash, notes, tags, relations, collection \
                           membership. Writes go to the local Zotero API when Zotero 10 or later runs and Laboro \
                           may write there, else to the web API; `context.source` names the API written to. \
-                          Versions are per API: an `expected_version` must come from a read whose \
-                          `context.source` is the API written to (local and web versions are unrelated; a \
-                          version from the other API gets a conflict, which carries the current version of the \
-                          API written to). The first local write may wait until the user allows Laboro in a \
+                          Laboro reads each object's current version itself; a `conflict` outcome means the object \
+                          changed while it was written: retry. The first local write may wait until the user allows Laboro in a \
                           Zotero prompt; if the user denies it, the call fails and nothing is written.")]
     async fn zotero_write_items(
         &self,
@@ -815,9 +813,9 @@ impl ZoteroLibraryTools {
     /// Uses the active configured library and the session's write backend.
     #[tool(output_schema = schema_for_output::<WriteResultEnvelope>(), description = "Batch collection mutations: create, rename, reparent, trash. Writes go to the local \
                           Zotero API when Zotero 10 or later runs and Laboro may write there, else to the web API; \
-                          `context.source` names the API written to. Versions are per API: an `expected_version` \
-                          must come from a read whose `context.source` is the API written to. The first local \
-                          write may wait until the user allows Laboro in a Zotero prompt; if the user denies it, \
+                          `context.source` names the API written to. Laboro reads each collection's current \
+                          version itself; a `conflict` outcome means it changed while it was written: retry. The \
+                          first local write may wait until the user allows Laboro in a Zotero prompt; if the user denies it, \
                           the call fails and nothing is written.")]
     async fn zotero_write_collections(
         &self,
@@ -847,8 +845,8 @@ impl ZoteroLibraryTools {
     #[tool(output_schema = schema_for_output::<WriteResultEnvelope>(), description = "Batch attachment operations: attach file, replace file, trash. Writes go to the local \
                           Zotero API when Zotero 10 or later runs and Laboro may write there (files are stored by \
                           Zotero itself), else to the web API (files go to Zotero storage); `context.source` names \
-                          the API written to. Versions are per API: an `expected_version` must come from a read \
-                          whose `context.source` is the API written to. The first local write may wait until the \
+                          the API written to. Laboro reads each attachment's current version itself; a `conflict` \
+                          outcome means it changed while it was written: retry. The first local write may wait until the \
                           user allows Laboro in a Zotero prompt; if the user denies it, the call fails and \
                           nothing is written.")]
     async fn zotero_write_attachments(
@@ -894,7 +892,8 @@ impl ZoteroLibraryTools {
                        a Zotero prompt; if the user denies it, the call fails and nothing is written), else to \
                        the web API; `context.source` names the API written to. Answers are cached for 7 days, so \
                        a preview followed by `add: true` looks each \
-                       identifier up once; `refresh: true` asks the translation server again.")]
+                       identifier up once; `refresh: true` asks the translation server again. Translators can \
+                       return wrong or malformed metadata: review it before adding.")]
     async fn zotero_lookup_identifier(
         &self,
         Parameters(params): Parameters<LookupIdentifierParams>,
@@ -962,7 +961,8 @@ impl ZoteroLibraryTools {
                        call fails and nothing is written), else to the web API; each item's version is read from \
                        the API written to, and `context.source` names it. Answers are cached for 7 \
                        days, so a preview followed by `apply: true` looks each identifier up once; \
-                       `refresh: true` asks the translation server again.")]
+                       `refresh: true` asks the translation server again. Translators can return wrong or \
+                       malformed metadata: review the preview before applying.")]
     async fn zotero_enrich_items(
         &self,
         Parameters(params): Parameters<EnrichItemsParams>,
@@ -1521,7 +1521,6 @@ mod tests {
         fn update_tags(add: Option<Vec<&str>>, remove: Option<Vec<&str>>, set: Option<Vec<&str>>) -> ItemOperation {
             UpdateTags {
                 item_key: "KEY".into(),
-                expected_version: 1,
                 add: add.map(|v| v.into_iter().map(str::to_owned).collect()),
                 remove: remove.map(|v| v.into_iter().map(str::to_owned).collect()),
                 set: set.map(|v| v.into_iter().map(str::to_owned).collect()),
@@ -1538,7 +1537,6 @@ mod tests {
         // The same rule holds for the collections operation.
         let collections = UpdateCollections {
             item_key: "KEY".into(),
-            expected_version: 1,
             add: Some(vec!["COLL1".into()]),
             remove: None,
             set: Some(vec!["COLL2".into()]),
@@ -1792,6 +1790,14 @@ mod tests {
                 });
             then.no_content().into_inner().header(LAST_MODIFIED_VERSION_HEADER, "13");
         });
+        // The trash writes against the version read from the API written to.
+        let attachment_version_mock = mock_server.get_item(|when, then| {
+            when.library_type(types::LibraryType::Users)
+                .library_id(0)
+                .item_key(&"ATTACH99".parse().expect("valid key"))
+                .zotero_api_version(3);
+            then.ok(&item("ATTACH99", 5, "attachment", "PDF")).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "5");
+        });
 
         // Mock-server tests must not inherit the production throttle/backoff
         // policies — they exercise routing/dispatch, not rate limiting.
@@ -1849,7 +1855,6 @@ mod tests {
             .zotero_write_attachments(Parameters(WriteAttachmentsParams {
                 operations: vec![AttachmentOperation::TrashAttachment {
                     attachment_key: "ATTACH99".into(),
-                    expected_version: 5,
                 }],
                 options: None,
             }))
@@ -1861,6 +1866,7 @@ mod tests {
         assert_eq!(collections_mock.calls(), 1, "list_collections handler must dispatch to list_collections");
         assert_eq!(get_item_mock.calls(), 1, "get_items handler must dispatch to get_item");
         assert_eq!(write_item_mock.calls(), 1, "write_items handler must dispatch to create_items");
+        assert_eq!(attachment_version_mock.calls(), 1, "the trash reads the attachment's version");
         assert_eq!(write_attachment_mock.calls(), 1, "write_attachments handler must trash through patch_item");
     }
 
@@ -2882,11 +2888,11 @@ mod tests {
                 &server
                     .zotero_write_items(writes(json!([
                         {"op": "create_item", "item": {"itemType": "book", "title": "New"}},
-                        {"op": "update_collections", "item_key": "HERE3333", "expected_version": 1,
+                        {"op": "update_collections", "item_key": "HERE3333",
                          "add": ["THES2222"], "remove": ["CHAP2222"]},
-                        {"op": "patch_item", "item_key": "AWAY2222", "expected_version": 1,
+                        {"op": "patch_item", "item_key": "AWAY2222",
                          "changes": {"fields": {"title": "Edited"}}},
-                        {"op": "update_collections", "item_key": "HERE2222", "expected_version": 1, "set": []},
+                        {"op": "update_collections", "item_key": "HERE2222", "set": []},
                         {"op": "create_item",
                          "item": {"itemType": "book", "title": "Elsewhere", "collections": ["ELSE2222"]}}
                     ])))
@@ -2913,8 +2919,8 @@ mod tests {
             });
             let params: WriteCollectionsParams = serde_json::from_value(json!({"operations": [
                 {"op": "create_collection", "name": "Chapter 3"},
-                {"op": "trash_collection", "collection_key": "THES2222", "expected_version": 1},
-                {"op": "rename_collection", "collection_key": "ELSE2222", "expected_version": 1, "name": "Mine"}
+                {"op": "trash_collection", "collection_key": "THES2222"},
+                {"op": "rename_collection", "collection_key": "ELSE2222", "name": "Mine"}
             ]}))
             .expect("params");
             let result = structured_json(&server.zotero_write_collections(Parameters(params)).await.expect("written"));
@@ -3505,14 +3511,22 @@ mod tests {
             assert_eq!((authorize.calls(), local_create.calls(), web_create.calls()), (1, 1, 0));
         }
 
-        fn patch_title(version: i64) -> Parameters<WriteItemsParams> {
+        fn patch_title() -> Parameters<WriteItemsParams> {
             Parameters(
                 serde_json::from_value(json!({"operations": [{
-                    "op": "patch_item", "item_key": "ABCD2345", "expected_version": version,
-                    "changes": {"fields": {"title": "New"}}
+                    "op": "patch_item", "item_key": "ABCD2345", "changes": {"fields": {"title": "New"}}
                 }]}))
                 .expect("params"),
             )
+        }
+
+        /// The item as `zotero` reads it, at `version`.
+        fn reads_at(zotero: &httpmock::MockServer, version: i64) -> httpmock::Mock<'_> {
+            let body = serde_json::to_value(item("ABCD2345", version, "book", "Old")).expect("item");
+            zotero.mock(move |when, then| {
+                when.method(httpmock::Method::GET).path("/users/0/items/ABCD2345");
+                then.status(200).header(LAST_MODIFIED_VERSION_HEADER, version.to_string()).json_body(body);
+            })
         }
 
         fn patches<'a>(zotero: &'a httpmock::MockServer, status: u16, version: &str) -> httpmock::Mock<'a> {
@@ -3529,13 +3543,14 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn core_write_tools_write_locally_and_conflicts_carry_the_local_version() {
+        async fn core_write_tools_write_locally_against_the_local_version() {
             let (local, web, translator) =
                 (httpmock::MockServer::start(), httpmock::MockServer::start(), httpmock::MockServer::start());
             let cache = tempfile::tempdir().expect("dir");
             store_key(cache.path());
             let server = local_and_web_server(&local, &web, &translator, cache.path(), Some("srv1")).await;
             let web_patch = patches(&web, 204, "2200");
+            let mut local_read = reads_at(&local, 7);
             let mut local_patch = local.mock(|when, then| {
                 when.method(httpmock::Method::PATCH)
                     .path("/users/0/items/ABCD2345")
@@ -3544,17 +3559,18 @@ mod tests {
                     .header("if-unmodified-since-version", "7");
                 then.status(204).header(LAST_MODIFIED_VERSION_HEADER, "8");
             });
-            let written = structured_json(&server.zotero_write_items(patch_title(7)).await.expect("written"));
+            let written = structured_json(&server.zotero_write_items(patch_title()).await.expect("written"));
             assert_eq!(written["context"]["source"], "local-api");
             assert_eq!(written["results"][0]["new_version"], 8);
             local_patch.delete();
+            local_read.delete();
 
-            // A web version sent to the local API conflicts; the conflict carries the local version.
-            patches(&local, 412, "8");
-            let conflict = structured_json(&server.zotero_write_items(patch_title(2166)).await.expect("conflict"));
+            // An item changed between the read and the write conflicts, and is not retried elsewhere.
+            reads_at(&local, 8);
+            patches(&local, 412, "9");
+            let conflict = structured_json(&server.zotero_write_items(patch_title()).await.expect("conflict"));
             assert_eq!(conflict["context"]["source"], "local-api");
             assert_eq!(conflict["results"][0]["status"], "conflict");
-            assert_eq!(conflict["results"][0]["conflict"]["server_version"], 8);
             assert_eq!(web_patch.calls(), 0, "a conflict is never retried through the web API");
         }
 
@@ -3568,7 +3584,8 @@ mod tests {
                 .await
                 .with_local_writes(crate::zotero::local_write::LocalKeyStore::new(cache.path()), WriteBackend::Web);
             let (local_patch, web_patch) = (patches(&local, 204, "8"), patches(&web, 204, "2200"));
-            let written = structured_json(&server.zotero_write_items(patch_title(2199)).await.expect("written"));
+            reads_at(&web, 2199);
+            let written = structured_json(&server.zotero_write_items(patch_title()).await.expect("written"));
             assert_eq!(written["context"]["source"], "web-api");
             assert_eq!((local_patch.calls(), web_patch.calls()), (0, 1));
         }
@@ -3584,7 +3601,7 @@ mod tests {
                 then.status(403);
             });
             let web_patch = patches(&web, 204, "2200");
-            let error = server.zotero_write_items(patch_title(7)).await.expect_err("denied");
+            let error = server.zotero_write_items(patch_title()).await.expect_err("denied");
             for named in ["denied", "--write-backend web", "laboro mcp", "write_backend = \"web\""] {
                 assert!(error.message.contains(named), "{named}: {}", error.message);
             }
@@ -3592,8 +3609,8 @@ mod tests {
 
             // A dry run never asks Zotero and names the backend it would use.
             let dry: Parameters<WriteItemsParams> = Parameters(
-                serde_json::from_value(json!({"operations": [{"op": "trash_item", "item_key": "ABCD2345",
-                    "expected_version": 1}], "options": {"dry_run": true}}))
+                serde_json::from_value(json!({"operations": [{"op": "trash_item", "item_key": "ABCD2345"}],
+                    "options": {"dry_run": true}}))
                 .expect("params"),
             );
             let preview = structured_json(&server.zotero_write_items(dry).await.expect("dry run"));

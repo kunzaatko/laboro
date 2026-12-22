@@ -234,7 +234,6 @@ impl WriteScope<'_> {
             }
             ItemOperation::PatchItem {
                 item_key,
-                expected_version,
                 mut changes,
             } => {
                 let name = "patch_item";
@@ -261,7 +260,6 @@ impl WriteScope<'_> {
                 }
                 Ok(ItemOperation::PatchItem {
                     item_key,
-                    expected_version,
                     changes,
                 })
             }
@@ -307,7 +305,6 @@ impl WriteScope<'_> {
             }
             ItemOperation::UpdateCollections {
                 item_key,
-                expected_version,
                 add,
                 remove,
                 set,
@@ -338,7 +335,6 @@ impl WriteScope<'_> {
                 Ok(ItemOperation::UpdateCollections {
                     set: Some(memberships(name, self.set, &item_key, &item.data.collections, child, &wanted)?),
                     item_key,
-                    expected_version,
                     add: None,
                     remove: None,
                 })

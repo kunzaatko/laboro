@@ -984,85 +984,80 @@ where
     /// Executes a single item operation.
     async fn execute_item_operation(&self, op: &ItemOperation, options: &WriteOptions) -> WriteOutcome {
         let dry = options.dry_run;
-        let lv = options.expected_library_version;
         match op {
             ItemOperation::CreateItem {
                 item,
-            } => outcome("create_item", dry, None, "new-item", || self.create_item_from_json(item.clone(), lv)).await,
+            } => outcome("create_item", dry, None, "new-item", || self.create_item_from_json(item.clone(), None)).await,
             ItemOperation::PatchItem {
                 item_key,
-                expected_version,
                 changes,
             } => {
-                outcome("patch_item", dry, Some(item_key), item_key, || {
-                    self.patch_item_from_json(item_key, *expected_version, &changes.fields)
+                outcome("patch_item", dry, Some(item_key), item_key, || async {
+                    let version = self.item_version(item_key).await?;
+                    self.patch_item_from_json(item_key, version, &changes.fields).await
                 })
                 .await
             }
             ItemOperation::TrashItem {
                 item_key,
-                expected_version,
             } => {
-                outcome("trash_item", dry, Some(item_key), item_key, || self.trash_item(item_key, *expected_version))
-                    .await
+                outcome("trash_item", dry, Some(item_key), item_key, || async {
+                    let version = self.item_version(item_key).await?;
+                    self.trash_item(item_key, version).await
+                })
+                .await
             }
             ItemOperation::CreateNote {
                 parent_item_key,
                 note_html,
             } => {
                 outcome("create_note", dry, Some(parent_item_key), parent_item_key, || {
-                    self.create_note(parent_item_key, note_html, lv)
+                    self.create_note(parent_item_key, note_html, None)
                 })
                 .await
             }
             ItemOperation::PatchNote {
                 note_key,
-                expected_version,
                 note_html,
             } => {
-                outcome("patch_note", dry, Some(note_key), note_key, || {
-                    self.patch_note(note_key, *expected_version, note_html)
+                outcome("patch_note", dry, Some(note_key), note_key, || async {
+                    let version = self.item_version(note_key).await?;
+                    self.patch_note(note_key, version, note_html).await
                 })
                 .await
             }
             ItemOperation::UpdateTags {
                 item_key,
-                expected_version,
                 add,
                 remove,
                 set,
             } => {
-                outcome("update_tags", dry, Some(item_key), item_key, || {
-                    self.update_tags(item_key, *expected_version, add.as_deref(), remove.as_deref(), set.as_deref())
+                outcome("update_tags", dry, Some(item_key), item_key, || async {
+                    let version = self.item_version(item_key).await?;
+                    self.update_tags(item_key, version, add.as_deref(), remove.as_deref(), set.as_deref()).await
                 })
                 .await
             }
             ItemOperation::UpdateRelations {
                 item_key,
-                expected_version,
                 add,
                 remove,
             } => {
-                outcome("update_relations", dry, Some(item_key), item_key, || {
-                    self.update_relations(item_key, *expected_version, add.as_deref(), remove.as_deref())
+                outcome("update_relations", dry, Some(item_key), item_key, || async {
+                    let version = self.item_version(item_key).await?;
+                    self.update_relations(item_key, version, add.as_deref(), remove.as_deref()).await
                 })
                 .await
             }
             ItemOperation::UpdateCollections {
                 item_key,
-                expected_version,
                 add,
                 remove,
                 set,
             } => {
-                outcome("update_collections", dry, Some(item_key), item_key, || {
-                    self.update_collections(
-                        item_key,
-                        *expected_version,
-                        add.as_deref(),
-                        remove.as_deref(),
-                        set.as_deref(),
-                    )
+                outcome("update_collections", dry, Some(item_key), item_key, || async {
+                    let version = self.item_version(item_key).await?;
+                    self.update_collections(item_key, version, add.as_deref(), remove.as_deref(), set.as_deref()).await
                 })
                 .await
             }
@@ -1087,36 +1082,36 @@ where
                 parent_collection_key,
             } => {
                 outcome("create_collection", dry, None, "new-collection", || {
-                    self.create_collection(name, parent_collection_key.as_deref(), options.expected_library_version)
+                    self.create_collection(name, parent_collection_key.as_deref(), None)
                 })
                 .await
             }
             CollectionOperation::RenameCollection {
                 collection_key,
-                expected_version,
                 name,
             } => {
-                outcome("rename_collection", dry, Some(collection_key), collection_key, || {
-                    self.rename_collection(collection_key, *expected_version, name)
+                outcome("rename_collection", dry, Some(collection_key), collection_key, || async {
+                    let version = self.collection_version(collection_key).await?;
+                    self.rename_collection(collection_key, version, name).await
                 })
                 .await
             }
             CollectionOperation::ReparentCollection {
                 collection_key,
-                expected_version,
                 parent_collection_key,
             } => {
-                outcome("reparent_collection", dry, Some(collection_key), collection_key, || {
-                    self.reparent_collection(collection_key, *expected_version, parent_collection_key.as_deref())
+                outcome("reparent_collection", dry, Some(collection_key), collection_key, || async {
+                    let version = self.collection_version(collection_key).await?;
+                    self.reparent_collection(collection_key, version, parent_collection_key.as_deref()).await
                 })
                 .await
             }
             CollectionOperation::TrashCollection {
                 collection_key,
-                expected_version,
             } => {
-                outcome("trash_collection", dry, Some(collection_key), collection_key, || {
-                    self.trash_collection(collection_key, *expected_version)
+                outcome("trash_collection", dry, Some(collection_key), collection_key, || async {
+                    let version = self.collection_version(collection_key).await?;
+                    self.trash_collection(collection_key, version).await
                 })
                 .await
             }
@@ -1142,26 +1137,26 @@ where
                 title,
             } => {
                 outcome("attach_file", dry, Some(parent_item_key), parent_item_key, || {
-                    self.attach_file(parent_item_key, file_path, title.as_deref(), options.expected_library_version)
+                    self.attach_file(parent_item_key, file_path, title.as_deref(), None)
                 })
                 .await
             }
             AttachmentOperation::ReplaceFile {
                 attachment_key,
-                expected_version,
                 file_path,
             } => {
-                outcome("replace_file", dry, Some(attachment_key), attachment_key, || {
-                    self.replace_file(attachment_key, *expected_version, file_path)
+                outcome("replace_file", dry, Some(attachment_key), attachment_key, || async {
+                    let version = self.item_version(attachment_key).await?;
+                    self.replace_file(attachment_key, version, file_path).await
                 })
                 .await
             }
             AttachmentOperation::TrashAttachment {
                 attachment_key,
-                expected_version,
             } => {
-                outcome("trash_attachment", dry, Some(attachment_key), attachment_key, || {
-                    self.trash_item(attachment_key, *expected_version)
+                outcome("trash_attachment", dry, Some(attachment_key), attachment_key, || async {
+                    let version = self.item_version(attachment_key).await?;
+                    self.trash_item(attachment_key, version).await
                 })
                 .await
             }
@@ -1713,6 +1708,33 @@ where
     /// This is used by `update_tags`, `update_relations`, and `update_collections`
     /// to fetch the current item state before computing incremental changes. It reads through the
     /// API that writes (not the read routing) because versions are per API.
+    /// The item's current version in the API written to; batch operations write against it.
+    async fn item_version(&self, item_key: &str) -> Result<i64, WriteError> {
+        Ok(self.get_item_to_write(item_key).await?.version)
+    }
+
+    /// The collection's current version in the API written to.
+    async fn collection_version(&self, collection_key: &str) -> Result<i64, WriteError> {
+        let ck = key::<types::GetCollectionCollectionKey>(collection_key)?;
+        let rv = self
+            .write_call(RequestClass::get(), collection_key, 0, |r| {
+                let ck = ck.clone();
+                async move {
+                    r.sdk
+                        .get_collection()
+                        .library_type(r.lt)
+                        .library_id(r.id)
+                        .collection_key(ck)
+                        .zotero_api_key(r.api_key)
+                        .zotero_api_version(3)
+                        .send()
+                        .await
+                }
+            })
+            .await?;
+        Ok(rv.into_inner().version)
+    }
+
     async fn get_item_to_write(&self, item_key: &str) -> Result<types::Item, WriteError> {
         self.get_item_to_write_with(item_key, 0).await
     }
