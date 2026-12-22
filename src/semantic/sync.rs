@@ -48,7 +48,6 @@ use crate::semantic::qdrant::{IndexedAttachment, IndexedState, Point, QdrantStor
 use crate::semantic::tags::{ItemStates, State, StateNames, TagsConfig, retag};
 use crate::semantic::usage::{self, EnrichmentUsage, Key, Kind, Ledger, Tally, VectorUsage};
 use crate::text::safe_text;
-use crate::zotero::contracts::{ItemOperation, PatchChanges, WriteOptions, WriteOutcomeStatus};
 use crate::zotero::driver::ZoteroDriver;
 use crate::zotero::indexing_source::LibraryIdentity;
 
@@ -1572,23 +1571,20 @@ pub(crate) async fn write_state_tags(
 ) -> usize {
     let covered: BTreeSet<&str> = indexes.iter().map(|index| index.name.as_str()).collect();
     let none = BTreeMap::new();
-    let operations: Vec<ItemOperation> = plan
+    // Tags are recomputed from the item as read, so each write is conditional on that version:
+    // a tag edited in Zotero meanwhile is kept, and the item is reported.
+    let patches: Vec<(&str, i64, crate::zotero::generated::zotero_web::types::ItemPatch)> = plan
         .parents
         .iter()
         .map(|parent| (parent, Some(items.of(&parent.key).unwrap_or(&none))))
         .chain(plan.excluded.iter().map(|parent| (parent, None)))
         .filter_map(|(parent, states)| {
             let tags = retag(names, &parent.data, &covered, states)?;
-            Some(ItemOperation::PatchItem {
-                item_key: parent.key.clone(),
-                expected_version: parent.version,
-                changes: PatchChanges {
-                    fields: serde_json::json!({ "tags": tags }),
-                },
-            })
+            let patch = serde_json::from_value(serde_json::json!({ "tags": tags })).ok()?;
+            Some((parent.key.as_str(), parent.version, patch))
         })
         .collect();
-    if operations.is_empty() {
+    if patches.is_empty() {
         return 0;
     }
     let service = match source.write_service().await {
@@ -1598,15 +1594,15 @@ pub(crate) async fn write_state_tags(
             return 0;
         }
     };
-    let outcomes = service.execute_item_operations(&operations, &WriteOptions::default()).await;
-    for outcome in outcomes.iter().filter(|outcome| outcome.status != WriteOutcomeStatus::Success) {
-        let why = outcome.error_message.as_deref().unwrap_or("changed in Zotero since it was read");
-        progress.log(
-            LogLevel::Warning,
-            &format!("[{}] state tags not written: {}", outcome.target_key.as_deref().unwrap_or("?"), safe_text(why)),
-        );
+    let mut written = 0;
+    for (key, version, patch) in patches {
+        match service.patch_item(key, version, patch).await {
+            Ok(_) => written += 1,
+            Err(error) => progress
+                .log(LogLevel::Warning, &format!("[{key}] state tags not written: {}", safe_text(&error.to_string()))),
+        }
     }
-    outcomes.iter().filter(|outcome| outcome.status == WriteOutcomeStatus::Success).count()
+    written
 }
 
 /// Rewrites the parent metadata and its hash on an attachment's points.

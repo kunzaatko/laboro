@@ -208,14 +208,9 @@ pub enum WriteOutcomeStatus {
 /// Structured conflict detail from a version-mismatch outcome.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct WriteConflict {
-    /// The version the caller supplied as the precondition.
-    pub expected_version: i64,
-    /// The current version in the API written to (`context.source`), if it sent one. Versions are
-    /// per API: local and web versions of the same object are unrelated.
-    pub server_version: Option<i64>,
     /// Human-readable retry guidance.
     pub message: String,
-    /// Whether the caller may retry with fresh version information.
+    /// Whether the caller may retry.
     pub retryable: bool,
 }
 
@@ -257,8 +252,6 @@ impl WriteOutcome {
     pub fn conflict(op: &str, item_key: &str, e: &WriteError) -> Self {
         match e {
             WriteError::Conflict {
-                expected_version,
-                server_version,
                 ..
             } => Self {
                 op: op.to_owned(),
@@ -266,16 +259,7 @@ impl WriteOutcome {
                 target_key: Some(item_key.to_owned()),
                 new_version: None,
                 conflict: Some(WriteConflict {
-                    expected_version: *expected_version,
-                    server_version: *server_version,
-                    message: format!(
-                        "Version conflict: {item_key} is not at version {expected_version} in the API written to \
-                         (context.source){current}. Versions are per API: retry with a version read from that \
-                         API.",
-                        current = server_version
-                            .map(|version| format!("; its current version there is {version}"))
-                            .unwrap_or_default()
-                    ),
+                    message: format!("{item_key} changed while it was written; nothing was written: retry."),
                     retryable: true,
                 }),
                 error_message: None,
@@ -400,9 +384,6 @@ pub struct WriteOptions {
     /// If true, validate operations but do not execute them.
     #[serde(default)]
     pub dry_run: bool,
-    /// Forward this library version as `If-Unmodified-Since-Version` for
-    /// library-wide optimistic concurrency on create operations.
-    pub expected_library_version: Option<i64>,
 }
 
 /// A relation reference for write operations.
@@ -431,13 +412,11 @@ pub enum ItemOperation {
     },
     PatchItem {
         item_key: String,
-        expected_version: i64,
         changes: PatchChanges,
     },
     /// Moves the item to Zotero's trash (restorable in Zotero), not a permanent delete.
     TrashItem {
         item_key: String,
-        expected_version: i64,
     },
     CreateNote {
         parent_item_key: String,
@@ -445,25 +424,21 @@ pub enum ItemOperation {
     },
     PatchNote {
         note_key: String,
-        expected_version: i64,
         note_html: String,
     },
     UpdateTags {
         item_key: String,
-        expected_version: i64,
         add: Option<Vec<String>>,
         remove: Option<Vec<String>>,
         set: Option<Vec<String>>,
     },
     UpdateRelations {
         item_key: String,
-        expected_version: i64,
         add: Option<Vec<Relation>>,
         remove: Option<Vec<Relation>>,
     },
     UpdateCollections {
         item_key: String,
-        expected_version: i64,
         add: Option<Vec<String>>,
         remove: Option<Vec<String>>,
         set: Option<Vec<String>>,
@@ -481,17 +456,14 @@ pub enum CollectionOperation {
     },
     RenameCollection {
         collection_key: String,
-        expected_version: i64,
         name: String,
     },
     ReparentCollection {
         collection_key: String,
-        expected_version: i64,
         parent_collection_key: Option<String>,
     },
     TrashCollection {
         collection_key: String,
-        expected_version: i64,
     },
 }
 
@@ -508,14 +480,12 @@ pub enum AttachmentOperation {
     },
     ReplaceFile {
         attachment_key: String,
-        expected_version: i64,
         /// Host-local absolute path to the replacement file.
         file_path: String,
     },
     /// Moves the item to Zotero's trash (restorable in Zotero), not a permanent delete.
     TrashAttachment {
         attachment_key: String,
-        expected_version: i64,
     },
 }
 
@@ -598,14 +568,7 @@ mod tests {
         assert_eq!(outcome.status, WriteOutcomeStatus::Conflict);
         assert_eq!(outcome.target_key.as_deref(), Some("KEY"));
         let conf = outcome.conflict.as_ref().expect("conflict should be present");
-        assert_eq!(conf.expected_version, 10);
-        assert_eq!(conf.server_version, Some(15));
         assert!(conf.retryable);
-        assert!(
-            conf.message.contains("current version there is 15") && conf.message.contains("per API"),
-            "{}",
-            conf.message
-        );
     }
 
     #[test]

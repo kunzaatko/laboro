@@ -894,7 +894,6 @@ mod write_selection {
         };
         let operations = [crate::zotero::contracts::ItemOperation::TrashItem {
             item_key: "ABCD2345".into(),
-            expected_version: 1,
         }];
         let outcomes = selected.execute_item_operations(&operations, &options).await;
         assert_eq!(outcomes[0].status, crate::zotero::contracts::WriteOutcomeStatus::Success);

@@ -344,13 +344,17 @@ async fn trash_item_moves_the_item_to_the_trash_instead_of_deleting_it() {
         when.library_type(types::LibraryType::Users);
         then.no_content();
     });
+    // The batch reads the item's current version and writes against it.
+    server.get_item(|when, then| {
+        when.item_key(&"ABCD2345".parse().expect("valid key"));
+        then.ok(&crate::zotero::test_fixtures::item("ABCD2345", 10, "book", "T"));
+    });
 
     let service = driver.write_service().await.expect("write service should be available");
     let outcomes = service
         .execute_item_operations(
             &[crate::zotero::contracts::ItemOperation::TrashItem {
                 item_key: "ABCD2345".into(),
-                expected_version: 10,
             }],
             &crate::zotero::contracts::WriteOptions::default(),
         )

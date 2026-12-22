@@ -4,7 +4,7 @@ expression: definition
 ---
 {
   "name": "zotero_write_attachments",
-  "description": "Batch attachment operations: attach file, replace file, trash. Writes go to the local Zotero API when Zotero 10 or later runs and Laboro may write there (files are stored by Zotero itself), else to the web API (files go to Zotero storage); `context.source` names the API written to. Versions are per API: an `expected_version` must come from a read whose `context.source` is the API written to. The first local write may wait until the user allows Laboro in a Zotero prompt; if the user denies it, the call fails and nothing is written.",
+  "description": "Batch attachment operations: attach file, replace file, trash. Writes go to the local Zotero API when Zotero 10 or later runs and Laboro may write there (files are stored by Zotero itself), else to the web API (files go to Zotero storage); `context.source` names the API written to. Laboro reads each attachment's current version itself; a `conflict` outcome means it changed while it was written: retry. The first local write may wait until the user allows Laboro in a Zotero prompt; if the user denies it, the call fails and nothing is written.",
   "inputSchema": {
     "$defs": {
       "AttachmentOperation": {
@@ -43,10 +43,6 @@ expression: definition
               "attachment_key": {
                 "type": "string"
               },
-              "expected_version": {
-                "format": "int64",
-                "type": "integer"
-              },
               "file_path": {
                 "description": "Host-local absolute path to the replacement file.",
                 "type": "string"
@@ -59,7 +55,6 @@ expression: definition
             "required": [
               "op",
               "attachment_key",
-              "expected_version",
               "file_path"
             ],
             "type": "object"
@@ -70,10 +65,6 @@ expression: definition
               "attachment_key": {
                 "type": "string"
               },
-              "expected_version": {
-                "format": "int64",
-                "type": "integer"
-              },
               "op": {
                 "const": "trash_attachment",
                 "type": "string"
@@ -81,8 +72,7 @@ expression: definition
             },
             "required": [
               "op",
-              "attachment_key",
-              "expected_version"
+              "attachment_key"
             ],
             "type": "object"
           }
@@ -101,14 +91,6 @@ expression: definition
             "default": false,
             "description": "If true, validate operations but do not execute them.",
             "type": "boolean"
-          },
-          "expected_library_version": {
-            "description": "Forward this library version as `If-Unmodified-Since-Version` for\nlibrary-wide optimistic concurrency on create operations.",
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
-            ]
           }
         },
         "type": "object"
@@ -212,31 +194,16 @@ expression: definition
       "WriteConflict": {
         "description": "Structured conflict detail from a version-mismatch outcome.",
         "properties": {
-          "expected_version": {
-            "description": "The version the caller supplied as the precondition.",
-            "format": "int64",
-            "type": "integer"
-          },
           "message": {
             "description": "Human-readable retry guidance.",
             "type": "string"
           },
           "retryable": {
-            "description": "Whether the caller may retry with fresh version information.",
+            "description": "Whether the caller may retry.",
             "type": "boolean"
-          },
-          "server_version": {
-            "description": "The current version in the API written to (`context.source`), if it sent one. Versions are\nper API: local and web versions of the same object are unrelated.",
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
-            ]
           }
         },
         "required": [
-          "expected_version",
-          "server_version",
           "message",
           "retryable"
         ],
