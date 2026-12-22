@@ -68,6 +68,12 @@ pub(crate) async fn serve(
         .with_documents(DocumentStore::new(&resolved.storage().cache_dir, &resolved.mineru()))
         .with_library_map(&resolved.storage().cache_dir)
         .with_max_response_chars(mcp.max_response_chars);
+    if mcp.log_calls {
+        let cache_dir = &resolved.storage().cache_dir;
+        let log = super::call_log::CallLog::open(cache_dir)
+            .with_context(|| format!("cannot open the call log in {}", cache_dir.display()))?;
+        service = service.with_call_log(log);
+    }
     if !scope.is_empty() {
         service = service.scoped(scope).await?;
     }

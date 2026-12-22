@@ -304,3 +304,30 @@ continuation: `offset` for the tool (the returned `document.next_offset`), and
 a `?offset=N` URI for resources, such as
 `laboro://attachments/{key}/document?offset=19700`. Offsets count characters
 of the part's whole text.
+
+## Call log
+
+To see what an agent asks for and gets back, run `laboro mcp --log-calls` or
+set `[mcp].log_calls = true`. Every tool call and resource read is appended to
+`<cache_dir>/mcp-calls.jsonl` as one JSON object:
+
+| Field | |
+| --- | --- |
+| `timestamp`, `duration_ms` | when, and how long it took |
+| `session`, `seq` | the HTTP session (or one per stdio run) and the call's number in it |
+| `kind`, `name` | `tool` or `resource`; the tool name or the URI |
+| `arguments`, `content`, `structured` | JSON strings: the call, what the model receives, the structured result |
+| `is_error` | whether it failed |
+| `bytes`, `tokens` | the result's size; tokens estimated as bytes / 4 |
+
+The log holds library content. It stays on your machine; delete it when done.
+
+```bash
+L=~/Library/Caches/laboro/mcp-calls.jsonl     # see `laboro config path`
+# Largest results per tool
+jq -s 'group_by(.name) | map({name: .[0].name, calls: length, avg_tokens: (map(.tokens) | add / length), max_tokens: (map(.tokens) | max)}) | sort_by(-.max_tokens)' $L
+# Each session's sequence of calls, to spot follow-up reads
+jq -rs 'group_by(.session)[] | map(.name) | join(" → ")' $L
+# Errors with their message
+jq -c 'select(.is_error) | {name, arguments: (.arguments | fromjson), error: .content}' $L
+```

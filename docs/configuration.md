@@ -256,7 +256,7 @@ one index) and compare retrieval profiles over them with
 |---|---|---|
 | `[zotero]` | the library, the local and web API URLs, the API key variable | [MCP clients](mcp-clients.md) |
 | `[storage]` | the cache directory | [above](#the-cache-directory) |
-| `[mcp]` | how `laboro mcp` is served: stdio or Streamable HTTP, the loopback address and path; `max_response_chars`, the most characters one document, section or page read returns | [MCP clients](mcp-clients.md#http), [Reading documents](mcp-clients.md#reading-documents) |
+| `[mcp]` | how `laboro mcp` is served: stdio or Streamable HTTP, the loopback address and path; `max_response_chars`, the most characters one document, section or page read returns; `log_calls`, the call log | [MCP clients](mcp-clients.md#http), [Reading documents](mcp-clients.md#reading-documents), [Call log](mcp-clients.md#call-log) |
 | `[mineru]` | the MinerU server, tier, OCR mode, how long it may parse a PDF (`parse_timeout`, per page; see [Convergence and failures](indexing.md#convergence-and-failures)), the tasks Laboro keeps in flight (`concurrency`; the server parses several at once only when started with its own `--concurrency`, see [Concurrency](indexing.md#concurrency)) | [Getting started](getting-started.md#the-mineru-tier) |
 | `[chunking]` | dropped block types, bibliography handling, chunk sizes | [Chunking](chunking.md) |
 | `[embeddings.NAME]` | embedding endpoints: URL, model, prefixes, request limit | [above](#embedding-endpoints-vectors-and-indexes) |

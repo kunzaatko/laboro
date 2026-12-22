@@ -46,6 +46,7 @@ use crate::zotero::translation::operation::{self, EnrichRequest, EnrichTarget, L
 use crate::zotero::transport::ZoteroApiError;
 use crate::zotero::{ReadError, WriteOutcome, WriteOutcomeStatus};
 
+use super::call_log::{Call, CallLog};
 use super::models::*;
 use super::reading::{DocumentStore, Part, PartText};
 use super::resources;
@@ -103,6 +104,8 @@ pub struct ZoteroLibraryTools {
     pub(super) max_response_chars: usize,
     /// The collections the server is limited to (`laboro mcp --scope`); `None` serves the library.
     pub(super) scope: Option<Scope>,
+    /// Where every tool call and resource read is logged (`[mcp].log_calls`); `None` logs nothing.
+    call_log: Option<Arc<CallLog>>,
 }
 
 impl ZoteroLibraryTools {
@@ -120,6 +123,7 @@ impl ZoteroLibraryTools {
             usage_log: None,
             max_response_chars: crate::config::DEFAULT_MAX_RESPONSE_CHARS,
             scope: None,
+            call_log: None,
         }
     }
 
@@ -156,6 +160,46 @@ impl ZoteroLibraryTools {
     pub(crate) fn with_library_map(mut self, cache_dir: &std::path::Path) -> Self {
         self.driver = self.driver.with_library_map(cache_dir);
         self
+    }
+
+    /// Logs every tool call and resource read to `log`.
+    pub(crate) fn with_call_log(mut self, log: CallLog) -> Self {
+        self.call_log = Some(Arc::new(log));
+        self
+    }
+
+    /// Records a call in the call log, when one is open.
+    fn log_call(
+        &self,
+        context: &RequestContext<RoleServer>,
+        (kind, name, arguments): (&'static str, &str, &serde_json::Value),
+        started: std::time::Instant,
+        outcome: Result<serde_json::Value, &McpError>,
+    ) {
+        use serde_json::Value;
+        let Some(log) = &self.call_log else {
+            return;
+        };
+        let session = context
+            .extensions
+            .get::<http::request::Parts>()
+            .and_then(|parts| parts.headers.get("mcp-session-id")?.to_str().ok());
+        let (result, is_error) = match outcome {
+            Ok(result) => {
+                let is_error = result.get("isError") == Some(&Value::Bool(true));
+                (result, is_error)
+            }
+            Err(error) => (serde_json::to_value(error).unwrap_or_default(), true),
+        };
+        log.record(&Call {
+            session,
+            kind,
+            name,
+            arguments,
+            duration: started.elapsed(),
+            result: &result,
+            is_error,
+        });
     }
 
     /// Enables the document content resources over the MinerU result cache.
@@ -1053,13 +1097,27 @@ impl ServerHandler for ZoteroLibraryTools {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        let started = std::time::Instant::now();
+        let logged = self.call_log.is_some().then(|| {
+            let arguments = request.arguments.clone().map_or(serde_json::Value::Null, serde_json::Value::Object);
+            (request.name.to_string(), arguments, context.clone())
+        });
         let router = Self::tool_router();
         let known = router.has_route(&request.name);
         let called = router.call(rmcp::handler::server::tool::ToolCallContext::new(self, request, context)).await;
-        match called {
+        let called = match called {
             Err(error) if known => Ok(CallToolResult::error(vec![ContentBlock::text(error.message)]).into()),
             called => called,
+        };
+        if let Some((name, arguments, context)) = &logged {
+            let result = match &called {
+                Ok(CallToolResponse::Complete(result)) => Ok(serde_json::to_value(result).unwrap_or_default()),
+                Ok(_) => Ok(serde_json::Value::Null),
+                Err(error) => Err(error),
+            };
+            self.log_call(context, ("tool", name, arguments), started, result);
         }
+        called
     }
 
     fn get_info(&self) -> ServerConfig {
@@ -1113,9 +1171,13 @@ impl ServerHandler for ZoteroLibraryTools {
     async fn read_resource(
         &self,
         request: ReadResourceRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, McpError> {
-        self.read_resource_uri(&request.uri).await.map(Into::into)
+        let started = std::time::Instant::now();
+        let read = self.read_resource_uri(&request.uri).await;
+        let result = read.as_ref().map(|contents| serde_json::to_value(contents).unwrap_or_default());
+        self.log_call(&context, ("resource", &request.uri, &serde_json::Value::Null), started, result);
+        read.map(Into::into)
     }
 }
 

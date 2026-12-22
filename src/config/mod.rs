@@ -156,6 +156,8 @@ pub(crate) struct McpConfig {
     pub(crate) path: String,
     /// The most characters one content response returns; longer content is continued by offset.
     pub(crate) max_response_chars: usize,
+    /// Whether every tool call and resource read is logged to `<cache_dir>/mcp-calls.jsonl`.
+    pub(crate) log_calls: bool,
 }
 
 impl McpConfig {
@@ -182,6 +184,7 @@ impl McpConfig {
             bind,
             path: self.path,
             max_response_chars: self.max_response_chars,
+            log_calls: self.log_calls,
         })
     }
 }
@@ -922,6 +925,7 @@ fn validate_mcp(raw: grammar::McpRaw) -> Result<McpConfig, ConfigError> {
         bind,
         path: raw.path,
         max_response_chars: raw.max_response_chars,
+        log_calls: raw.log_calls,
     })
 }
 
