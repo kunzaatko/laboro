@@ -5,9 +5,9 @@ To improve the tools for agents, the user needs to see what an agent asks for an
 ## What Changes
 
 - An opt-in call log (`[mcp].log_calls`, `laboro mcp --log-calls`): one JSON line per tool call and resource read in `<cache_dir>/mcp-calls.jsonl`, with session, sequence, arguments, result, error flag, duration, size and estimated tokens.
-- Written with `tracing-subscriber`'s JSON formatter through a `tracing-appender` non-blocking file writer, on its own dispatcher, so the stderr log is unchanged.
+- Each line is serialised with `serde_json`, arguments and results as nested objects, and appended through a `tracing-appender` non-blocking file writer, so handlers never wait on file I/O.
 
 ## Impact
 
 - `src/delivery/mcp/call_log.rs` (new), `src/delivery/mcp/tools.rs` (the `ServerHandler`), `src/delivery/mcp/server.rs`, `[mcp]` grammar, `laboro mcp` flag; `docs/mcp-clients.md`.
-- New dependencies: `tracing-appender` (with `crossbeam-channel`, `time`); the `json` feature of `tracing-subscriber`; `http` (already in the lockfile).
+- New dependencies: `tracing-appender` (with `crossbeam-channel`, `time`); `http` (already in the lockfile).

@@ -316,7 +316,7 @@ set `[mcp].log_calls = true`. Every tool call and resource read is appended to
 | `timestamp`, `duration_ms` | when, and how long it took |
 | `session`, `seq` | the HTTP session (or one per stdio run) and the call's number in it |
 | `kind`, `name` | `tool` or `resource`; the tool name or the URI |
-| `arguments`, `content`, `structured` | JSON strings: the call, what the model receives, the structured result |
+| `arguments`, `content`, `structured` | the call, what the model receives, the structured result |
 | `is_error` | whether it failed |
 | `bytes`, `tokens` | the result's size; tokens estimated as bytes / 4 |
 
@@ -329,5 +329,5 @@ jq -s 'group_by(.name) | map({name: .[0].name, calls: length, avg_tokens: (map(.
 # Each session's sequence of calls, to spot follow-up reads
 jq -rs 'group_by(.session)[] | map(.name) | join(" → ")' $L
 # Errors with their message
-jq -c 'select(.is_error) | {name, arguments: (.arguments | fromjson), error: .content}' $L
+jq -c 'select(.is_error) | {name, arguments, error: .content}' $L
 ```

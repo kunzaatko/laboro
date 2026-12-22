@@ -2,17 +2,18 @@
 //! tool call or resource read in `<cache_dir>/mcp-calls.jsonl`, with what the agent asked for and
 //! what it received, for reviewing how the tools serve an agent.
 //!
-//! Lines are written by `tracing-subscriber`'s JSON formatter through a `tracing-appender`
-//! non-blocking file writer, on a dispatcher of their own: they never reach the stderr log, and
-//! the stderr log never reaches the file. Nested JSON (arguments, content) is stored as strings.
+//! Lines are serialised with `serde_json`, arguments and results as nested objects, and appended
+//! through a `tracing-appender` non-blocking file writer, so handlers never wait on file I/O.
 
 use std::collections::HashMap;
+use std::io::Write as _;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use serde::Serialize;
 use serde_json::Value;
-use tracing_appender::non_blocking::WorkerGuard;
+use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 
 /// The log's file name in the cache directory.
@@ -20,7 +21,7 @@ pub(crate) const FILE: &str = "mcp-calls.jsonl";
 
 /// An open call log. Dropping it flushes the lines still queued.
 pub(crate) struct CallLog {
-    dispatch: tracing::Dispatch,
+    writer: Mutex<NonBlocking>,
     _guard: WorkerGuard,
     /// The session of calls that carry no `mcp-session-id` (stdio): one per server process.
     run: String,
@@ -52,18 +53,8 @@ impl CallLog {
             .filename_suffix(suffix)
             .build(cache_dir)?;
         let (writer, guard) = tracing_appender::non_blocking(appender);
-        let subscriber = tracing_subscriber::fmt()
-            .json()
-            .flatten_event(true)
-            .with_current_span(false)
-            .with_span_list(false)
-            .with_target(false)
-            .with_level(false)
-            .with_ansi(false)
-            .with_writer(writer)
-            .finish();
         Ok(Self {
-            dispatch: tracing::Dispatch::new(subscriber),
+            writer: Mutex::new(writer),
             _guard: guard,
             run: uuid::Uuid::new_v4().to_string(),
             sequence: Mutex::new(HashMap::new()),
@@ -79,26 +70,49 @@ impl CallLog {
             *next += 1;
             *next
         };
-        let content = call.result.get("content").or_else(|| call.result.get("contents")).unwrap_or(call.result);
-        let structured = call.result.get("structuredContent").map(Value::to_string);
         let bytes = call.result.to_string().len();
-        tracing::dispatcher::with_default(&self.dispatch, || {
-            tracing::info!(
-                target: "laboro::mcp_calls",
-                session,
-                seq,
-                kind = call.kind,
-                name = call.name,
-                arguments = %call.arguments,
-                duration_ms = u64::try_from(call.duration.as_millis()).unwrap_or(u64::MAX),
-                is_error = call.is_error,
-                content = %content,
-                structured = structured.as_deref(),
-                bytes,
-                tokens = bytes / 4,
-            );
-        });
+        let line = Line {
+            timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+            session,
+            seq,
+            kind: call.kind,
+            name: call.name,
+            arguments: call.arguments,
+            duration_ms: u64::try_from(call.duration.as_millis()).unwrap_or(u64::MAX),
+            is_error: call.is_error,
+            content: call.result.get("content").or_else(|| call.result.get("contents")).unwrap_or(call.result),
+            structured: call.result.get("structuredContent"),
+            bytes,
+            tokens: bytes / 4,
+        };
+        let Ok(mut text) = serde_json::to_vec(&line) else {
+            return;
+        };
+        text.push(b'\n');
+        let mut writer = self.writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Err(error) = writer.write_all(&text) {
+            tracing::debug!("call log line not written: {error}");
+        }
     }
+}
+
+/// One line of the log.
+#[derive(Serialize)]
+struct Line<'a> {
+    timestamp: String,
+    session: &'a str,
+    seq: u64,
+    kind: &'a str,
+    name: &'a str,
+    arguments: &'a Value,
+    duration_ms: u64,
+    is_error: bool,
+    /// The result as the model receives it: a tool's `content` or a resource's `contents`.
+    content: &'a Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    structured: Option<&'a Value>,
+    bytes: usize,
+    tokens: usize,
 }
 
 #[cfg(test)]
@@ -141,12 +155,9 @@ mod tests {
         assert_eq!(lines[1]["seq"], 2);
         assert_eq!(lines[1]["session"], first["session"], "stdio calls share the run's session");
         assert_eq!((lines[2]["session"].as_str(), lines[2]["seq"].as_u64()), (Some("http-1"), Some(1)));
-        assert_eq!(
-            serde_json::from_str::<Value>(first["arguments"].as_str().expect("string")).ok(),
-            Some(json!({"query": "q"}))
-        );
-        assert_eq!(first["content"].as_str().map(|text| text.contains("\"hi\"")), Some(true));
-        assert_eq!(first["structured"], "{\"n\":1}");
+        assert_eq!(first["arguments"], json!({"query": "q"}));
+        assert_eq!(first["content"], json!([{"type": "text", "text": "hi"}]));
+        assert_eq!(first["structured"], json!({"n": 1}));
         assert_eq!(first["duration_ms"], 12);
         assert_eq!(first["tokens"].as_u64(), first["bytes"].as_u64().map(|bytes| bytes / 4));
         assert!(first["timestamp"].is_string());
