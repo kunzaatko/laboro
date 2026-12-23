@@ -323,7 +323,9 @@ working stage, an overall row and a line per attachment in flight:
 
 - The mark before a stage tells whether it has work in hand: a spinner while
   some of its units are queued or in flight, `·` while it waits for
-  attachments to reach it, `✓` once none has work left for it.
+  attachments to reach it, `✓` once none has work left for it. A finished
+  stage ends with `took` and how long it ran, from its first unit's start to
+  its last one's end.
 - **extract** counts the pages extracted of the pages to extract, not
   attachments, because a 300-page thesis is far more work than a 10-page
   paper. A page count is read from the local PDF, from the cached MinerU

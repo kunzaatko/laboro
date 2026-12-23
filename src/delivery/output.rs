@@ -1089,10 +1089,14 @@ fn throughput(per_second: f64) -> String {
 }
 
 /// One stage bar: `extract [====>   ]  120/400 pages     ≈ 4m 05s left`; a wave and no time left
-/// until the stage has completed a unit and its time is known.
+/// until the stage has completed a unit and its time is known; `took 4m 05s` once it is done.
 fn stage_row(stage: &StageView, work: &Work, phase: usize, look: Look) -> String {
     let left = known_left(stage).filter(|_| stage.done < stage.total);
-    let time = left.map(|left| format!("  {} left", approx_in(&duration(left), look))).unwrap_or_default();
+    let time = match (stage.took, left) {
+        (Some(took), _) => format!("  took {}", duration(took)),
+        (None, Some(left)) => format!("  {} left", approx_in(&duration(left), look)),
+        (None, None) => String::new(),
+    };
     format!("{}{time}", stage_head(stage, work, phase, look)).trim_end().to_owned()
 }
 
@@ -1980,6 +1984,29 @@ mod tests {
         // Embedding has spent nothing yet: no cost on its row.
         let embed = live.frame_at(t0 + secs(2), 40, 120).rows[1].clone();
         assert!(!embed.contains('$'), "{embed}");
+    }
+
+    #[test]
+    fn a_finished_stage_shows_how_long_it_took() {
+        let t0 = Instant::now();
+        let mut live = hidden(Look::PLAIN, Work::default());
+        live.planned(&[weight(0, 10, false, true), weight(1, 10, false, true)], t0);
+        for id in [0, 1] {
+            live.meter.started(id, format!("Paper {id}"), t0);
+            live.meter.stage(id, Stage::Enrich);
+            live.meter.queued(id, Lane::Enrich, 2);
+            live.meter.working(id, Lane::Enrich, 2, t0 + secs(1));
+            live.meter.advance(id, Lane::Enrich, 2, t0 + secs(3));
+            live.meter.stage(id, Stage::Embed);
+            live.meter.embedding(id, "e");
+            live.meter.queued(id, Lane::Embed, 8);
+        }
+        live.meter.working(0, Lane::Embed, 8, t0 + secs(3));
+        live.meter.advance(0, Lane::Embed, 2, t0 + secs(5));
+        let frame = live.frame_at(t0 + secs(6), 40, 120);
+        assert!(frame.rows[0].starts_with("✓") && frame.rows[0].contains("2/s"), "{:#?}", frame.rows);
+        assert!(frame.rows[0].ends_with("took 2.0s"), "{:#?}", frame.rows);
+        assert!(frame.rows[1].ends_with(" left"), "the embedding is still running: {:#?}", frame.rows);
     }
 
     #[test]
