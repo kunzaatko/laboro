@@ -763,7 +763,7 @@ async fn run_index_eval(source: ConfigSource, args: EvalArgs) -> anyhow::Result<
             .collect::<Result<_, serde_json::Error>>()?;
         println!("{}", serde_json::to_string_pretty(&by_profile)?);
     } else {
-        print!("{}", eval::table(&reports, &prices));
+        print!("{}", eval::table(&reports, &prices, Stream::Stdout.width()));
         println!("\n{}", spend::table("spent", &spend::search_rows(&spent, &prices)));
     }
     Ok(std::process::ExitCode::SUCCESS)

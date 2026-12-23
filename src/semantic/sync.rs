@@ -572,11 +572,11 @@ impl Outcome {
         let enrichment = self
             .enrichment
             .map(|stats| {
-                format!(
-                    " (enrichment: {}, {} cached)",
-                    crate::format::counted(stats.requests as u64, "request"),
-                    crate::format::count(stats.cache_hits as u64)
-                )
+                let requests = crate::format::counted(stats.requests as u64, "request");
+                match stats.cache_hits {
+                    0 => format!(" (enrichment: {requests})"),
+                    hits => format!(" (enrichment: {requests}, {} cached)", crate::format::count(hits as u64)),
+                }
             })
             .unwrap_or_default();
         let mut changes = self.indexes.iter().map(|outcome| outcome.action.change());
