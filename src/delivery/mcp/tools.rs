@@ -1445,7 +1445,6 @@ pub(super) fn map_read_error(e: ReadError) -> McpError {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU64;
 
     /// Locks the versioned contract of each MCP tool the server exposes.
     ///
@@ -1473,64 +1472,7 @@ mod tests {
     use crate::zotero::generated::zotero_web::types;
     use crate::zotero::transport::LAST_MODIFIED_VERSION_HEADER;
 
-    mod generated {
-        #![expect(dead_code, clippy::all, reason = "Progenitor-generated httpmock helpers")]
-        include!(concat!(env!("OUT_DIR"), "/httpmock.rs"));
-    }
-    use generated::MockServerExt;
-
-    fn config_at_urls(local_url: &str, web_url: &str, api_key: Option<&str>) -> ZoteroConfig {
-        ZoteroConfig {
-            local_base_url: local_url.parse().expect("valid base URL"),
-            web_base_url: web_url.parse().expect("valid base URL"),
-            api_key: api_key.map(str::to_owned),
-            library: crate::zotero::indexing_source::LibraryIdentity::new(
-                crate::zotero::indexing_source::LibraryType::Users,
-                0,
-            ),
-        }
-    }
-
-    fn mock_local_versions_ok(server: &httpmock::MockServer) {
-        server.list_top_items(|when, then| {
-            when.library_type(types::LibraryType::Users)
-                .library_id(0)
-                .limit(NonZeroU64::new(1).expect("1 is non-zero"))
-                .format(types::OutputFormat::Json)
-                .zotero_api_version(3);
-            let empty: Vec<types::Item> = Vec::new();
-            then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "1");
-        });
-    }
-
-    fn mock_remote_auth_ok(server: &httpmock::MockServer, api_key: &str) {
-        server.get_current_key(|when, then| {
-            when.zotero_api_key(api_key).zotero_api_version(3);
-            then.ok(&types::KeyInfo {
-                access: None,
-                key: Some(api_key.to_owned()),
-                user_id: 0,
-                username: "test-user".to_owned(),
-            });
-        });
-    }
-
-    fn mock_remote_versions_ok(server: &httpmock::MockServer, api_key: &str) {
-        server.list_top_items(|when, then| {
-            when.library_type(types::LibraryType::Users)
-                .library_id(0)
-                .limit(NonZeroU64::new(1).expect("1 is non-zero"))
-                .format(types::OutputFormat::Json)
-                .zotero_api_key(api_key)
-                .zotero_api_version(3);
-            let empty: Vec<types::Item> = Vec::new();
-            then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "1");
-        });
-    }
-
-    fn item(key: &str, version: i64, item_type: &str, title: &str) -> types::Item {
-        crate::zotero::test_fixtures::item(key, version, item_type, title)
-    }
+    use crate::zotero::test_fixtures::{MockServerExt, config_at_urls, item, mock_current_key_ok, mock_versions_ok};
 
     fn structured_json(result: &CallToolResult) -> serde_json::Value {
         let value = result.structured_content.clone().expect("results carry structured content");
@@ -1683,8 +1625,8 @@ mod tests {
 
     /// A server over a mocked web API only (no local transport).
     async fn web_only_server(web: &httpmock::MockServer) -> LaboroServer {
-        mock_remote_auth_ok(web, "test-key");
-        mock_remote_versions_ok(web, "test-key");
+        mock_current_key_ok(web, "test-key");
+        mock_versions_ok(web, Some("test-key"));
         LaboroServer::connect_with_policies(
             &config_at_urls(&web.base_url(), &web.base_url(), Some("test-key")),
             TransportEnablement {
@@ -1796,9 +1738,9 @@ mod tests {
     async fn router_handlers_dispatch_to_driver_services() {
         let api_key = "test-key";
         let mock_server = httpmock::MockServer::start();
-        mock_local_versions_ok(&mock_server);
-        mock_remote_auth_ok(&mock_server, api_key);
-        mock_remote_versions_ok(&mock_server, api_key);
+        mock_versions_ok(&mock_server, None);
+        mock_current_key_ok(&mock_server, api_key);
+        mock_versions_ok(&mock_server, Some(api_key));
 
         let items = vec![item("ABCD2345", 11, "book", "Router Search Hit")];
         let search_mock = mock_server.list_items(|when, then| {
@@ -1968,7 +1910,7 @@ mod tests {
     async fn read_document_without_zotero_fulltext_is_graceful_not_error() {
         // Zotero answers 404 from `GET /items/{key}/fulltext` when it has no full text, a normal state.
         let mock_server = httpmock::MockServer::start();
-        mock_local_versions_ok(&mock_server);
+        mock_versions_ok(&mock_server, None);
         let attachment = mock_server.get_item(|when, then| {
             let key = "U7A79KB9".parse().expect("valid key");
             when.library_type(types::LibraryType::Users).library_id(0).item_key(&key).zotero_api_version(3);
@@ -2003,7 +1945,7 @@ mod tests {
     #[tokio::test]
     async fn read_document_of_a_regular_item_reads_its_first_pdf_or_reports_none() {
         let mock_server = httpmock::MockServer::start();
-        mock_local_versions_ok(&mock_server);
+        mock_versions_ok(&mock_server, None);
         for (parent, children) in [("DE2W7A4Z", vec![pdf_attachment("PDFKEY01", "DE2W7A4Z")]), ("EKB3IHEJ", vec![])] {
             mock_server.get_item(|when, then| {
                 let key = parent.parse().expect("valid key");
@@ -2047,7 +1989,7 @@ mod tests {
     #[tokio::test]
     async fn read_document_rejects_a_part_without_its_selector_before_reading() {
         let mock_server = httpmock::MockServer::start();
-        mock_local_versions_ok(&mock_server);
+        mock_versions_ok(&mock_server, None);
         let server = LaboroServer::connect_with_policies(
             &config_at_urls(&mock_server.base_url(), &mock_server.base_url(), Some("test-key")),
             TransportEnablement::all(),
@@ -2078,7 +2020,7 @@ mod tests {
     #[tokio::test]
     async fn collection_scoped_reads_reject_filters_zotero_cannot_apply() {
         let mock_server = httpmock::MockServer::start();
-        mock_local_versions_ok(&mock_server);
+        mock_versions_ok(&mock_server, None);
         let server = LaboroServer::connect_with_policies(
             &config_at_urls(&mock_server.base_url(), &mock_server.base_url(), Some("test-key")),
             TransportEnablement::all(),
@@ -2105,7 +2047,7 @@ mod tests {
         let api_key = "test-key";
 
         let local_server = httpmock::MockServer::start();
-        mock_local_versions_ok(&local_server);
+        mock_versions_ok(&local_server, None);
         let local_search = local_server.list_items(|when, then| {
             when.library_type(types::LibraryType::Users).library_id(0).q("local").zotero_api_version(3);
             let empty: Vec<types::Item> = Vec::new();
@@ -2142,8 +2084,8 @@ mod tests {
         assert_eq!(local_search.calls(), 1);
 
         let remote_server = httpmock::MockServer::start();
-        mock_remote_auth_ok(&remote_server, api_key);
-        mock_remote_versions_ok(&remote_server, api_key);
+        mock_current_key_ok(&remote_server, api_key);
+        mock_versions_ok(&remote_server, Some(api_key));
         let remote_search = remote_server.list_items(|when, then| {
             when.library_type(types::LibraryType::Users).library_id(0).q("remote").zotero_api_version(3);
             let empty: Vec<types::Item> = Vec::new();
@@ -2215,15 +2157,15 @@ mod tests {
         let api_key = "test-key";
 
         let local_server = httpmock::MockServer::start();
-        mock_local_versions_ok(&local_server);
+        mock_versions_ok(&local_server, None);
         let local_search_fail = local_server.list_items(|when, then| {
             when.library_type(types::LibraryType::Users).library_id(0).q("boom").zotero_api_version(3);
             then.into_inner().status(500);
         });
 
         let remote_server = httpmock::MockServer::start();
-        mock_remote_auth_ok(&remote_server, api_key);
-        mock_remote_versions_ok(&remote_server, api_key);
+        mock_current_key_ok(&remote_server, api_key);
+        mock_versions_ok(&remote_server, Some(api_key));
         let remote_search = remote_server.list_items(|when, then| {
             when.library_type(types::LibraryType::Users).library_id(0).q("boom").zotero_api_version(3);
             let empty: Vec<types::Item> = Vec::new();
@@ -2285,7 +2227,7 @@ mod tests {
 
     /// A local-only server over `mock`, with content resources over `cache_dir`.
     async fn resource_server(mock: &httpmock::MockServer, cache_dir: &std::path::Path) -> LaboroServer {
-        mock_local_versions_ok(mock);
+        mock_versions_ok(mock, None);
         let enablement = TransportEnablement {
             local: true,
             remote: false,
@@ -2719,7 +2661,7 @@ mod tests {
     #[tokio::test]
     async fn content_resources_need_a_configured_cache() {
         let mock = httpmock::MockServer::start();
-        mock_local_versions_ok(&mock);
+        mock_versions_ok(&mock, None);
         let enablement = TransportEnablement {
             local: true,
             remote: false,
@@ -3033,9 +2975,9 @@ mod tests {
             translator: &httpmock::MockServer,
             cache: &Path,
         ) -> LaboroServer {
-            mock_local_versions_ok(zotero);
-            mock_remote_auth_ok(zotero, API_KEY);
-            mock_remote_versions_ok(zotero, API_KEY);
+            mock_versions_ok(zotero, None);
+            mock_current_key_ok(zotero, API_KEY);
+            mock_versions_ok(zotero, Some(API_KEY));
             zotero.mock(|when, then| {
                 when.method(httpmock::Method::GET).path("/schema");
                 then.status(200).header("content-type", "application/json").body(SCHEMA);
@@ -3442,8 +3384,8 @@ mod tests {
                 then.status(200).header("content-type", "application/json").body(SCHEMA);
             });
             library_search(local, Vec::new());
-            mock_remote_auth_ok(web, API_KEY);
-            mock_remote_versions_ok(web, API_KEY);
+            mock_current_key_ok(web, API_KEY);
+            mock_versions_ok(web, Some(API_KEY));
             let client = TranslatorClient::new(&TranslatorConfig {
                 base_url: translator.base_url().parse().expect("URL"),
                 timeout: std::time::Duration::from_secs(5),

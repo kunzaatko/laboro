@@ -16,12 +16,7 @@
 use crate::zotero::contracts::{FulltextContent, Item, ItemBundle};
 use crate::zotero::generated::zotero_web::types;
 
-/// Progenitor-generated `httpmock` helpers (from `OUT_DIR/httpmock.rs`).
-mod generated {
-    #![expect(dead_code, clippy::all, reason = "Progenitor-generated httpmock helpers")]
-    include!(concat!(env!("OUT_DIR"), "/httpmock.rs"));
-}
-use generated::MockServerExt;
+use crate::zotero::test_fixtures::MockServerExt;
 
 /// Builds an SDK `Item` with a known shape for mapping tests.
 fn sdk_item(key: &str, version: i64, title: &str) -> types::Item {

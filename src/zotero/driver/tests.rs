@@ -2,7 +2,7 @@ use std::num::NonZeroU64;
 
 use crate::zotero::generated::zotero_web::types;
 use crate::zotero::indexing_source::LibraryType;
-use crate::zotero::{config::ZoteroConfig, transport::LAST_MODIFIED_VERSION_HEADER};
+use crate::zotero::transport::LAST_MODIFIED_VERSION_HEADER;
 
 use crate::zotero::client::no_throttle_no_backoff_policies;
 use tracing_test::traced_test;
@@ -12,67 +12,7 @@ use super::{
     build_client,
 };
 
-mod generated {
-    #![expect(dead_code, clippy::all, reason = "Progenitor-generated httpmock helpers")]
-    include!(concat!(env!("OUT_DIR"), "/httpmock.rs"));
-}
-use generated::MockServerExt;
-
-fn config_at(url: &str, api_key: Option<&str>) -> ZoteroConfig {
-    config_at_urls(url, url, api_key)
-}
-
-fn config_at_urls(local_url: &str, web_url: &str, api_key: Option<&str>) -> ZoteroConfig {
-    ZoteroConfig {
-        local_base_url: local_url.parse().expect("valid base URL"),
-        web_base_url: web_url.parse().expect("valid base URL"),
-        api_key: api_key.map(str::to_owned),
-        library: crate::zotero::indexing_source::LibraryIdentity::new(
-            crate::zotero::indexing_source::LibraryType::Users,
-            0,
-        ),
-    }
-}
-
-fn mock_versions_ok_local(server: &httpmock::MockServer) {
-    let limit = NonZeroU64::new(1).expect("1 is non-zero");
-    server.list_top_items(|when, then| {
-        when.library_type(types::LibraryType::Users)
-            .library_id(0)
-            .limit(limit)
-            .format(types::OutputFormat::Json)
-            .zotero_api_version(3);
-        let empty: Vec<types::Item> = Vec::new();
-        then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "1");
-    });
-}
-
-fn mock_versions_ok_remote(server: &httpmock::MockServer, api_key: &str) {
-    let limit = NonZeroU64::new(1).expect("1 is non-zero");
-    server.list_top_items(|when, then| {
-        when.library_type(types::LibraryType::Users)
-            .library_id(0)
-            .limit(limit)
-            .format(types::OutputFormat::Json)
-            .zotero_api_key(api_key)
-            .zotero_api_version(3);
-        let empty: Vec<types::Item> = Vec::new();
-        then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "1");
-    });
-}
-
-fn mock_get_current_key_ok(server: &httpmock::MockServer, api_key: &str) {
-    server.get_current_key(|when, then| {
-        when.zotero_api_key(api_key).zotero_api_version(3);
-        let key_info = types::KeyInfo {
-            access: None,
-            key: Some(api_key.to_owned()),
-            user_id: 0,
-            username: "test-user".to_owned(),
-        };
-        then.ok(&key_info);
-    });
-}
+use crate::zotero::test_fixtures::{MockServerExt, config_at, config_at_urls, mock_current_key_ok, mock_versions_ok};
 
 #[tokio::test]
 async fn local_health_check_uses_json_format_and_deserializes_populated_array() {
@@ -113,7 +53,7 @@ async fn local_health_check_uses_json_format_and_deserializes_populated_array() 
 #[tokio::test]
 async fn typed_local_client_validate_success_and_failure_paths() {
     let ok_server = httpmock::MockServer::start();
-    mock_versions_ok_local(&ok_server);
+    mock_versions_ok(&ok_server, None);
     LocalClient::validate(
         build_client(Source::Local, &ok_server.base_url(), &no_throttle_no_backoff_policies()),
         LibraryType::Users,
@@ -170,8 +110,8 @@ async fn typed_remote_authenticate_success_and_failure_paths() {
     let api_key = "test-key";
 
     let ok_server = httpmock::MockServer::start();
-    mock_get_current_key_ok(&ok_server, api_key);
-    mock_versions_ok_remote(&ok_server, api_key);
+    mock_current_key_ok(&ok_server, api_key);
+    mock_versions_ok(&ok_server, Some(api_key));
     RemoteClient::authenticate(
         build_client(Source::Remote, &ok_server.base_url(), &no_throttle_no_backoff_policies()),
         api_key,
@@ -198,7 +138,7 @@ async fn typed_remote_authenticate_success_and_failure_paths() {
     );
 
     let library_fail_server = httpmock::MockServer::start();
-    mock_get_current_key_ok(&library_fail_server, api_key);
+    mock_current_key_ok(&library_fail_server, api_key);
     library_fail_server.list_top_items(|when, then| {
         when.library_type(types::LibraryType::Users)
             .library_id(0)
@@ -220,7 +160,7 @@ async fn typed_remote_authenticate_success_and_failure_paths() {
     );
 
     let missing_header_server = httpmock::MockServer::start();
-    mock_get_current_key_ok(&missing_header_server, api_key);
+    mock_current_key_ok(&missing_header_server, api_key);
     missing_header_server.list_top_items(|when, then| {
         when.library_type(types::LibraryType::Users)
             .library_id(0)
@@ -250,7 +190,7 @@ async fn read_service_selection_honors_enablement_and_fallback_rules() {
     let api_key = "test-key";
 
     let local_only_server = httpmock::MockServer::start();
-    mock_versions_ok_local(&local_only_server);
+    mock_versions_ok(&local_only_server, None);
     let local_only = ZoteroDriver::new(
         &config_at(&local_only_server.base_url(), Some(api_key)),
         TransportEnablement {
@@ -266,8 +206,8 @@ async fn read_service_selection_honors_enablement_and_fallback_rules() {
     }
 
     let remote_only_server = httpmock::MockServer::start();
-    mock_get_current_key_ok(&remote_only_server, api_key);
-    mock_versions_ok_remote(&remote_only_server, api_key);
+    mock_current_key_ok(&remote_only_server, api_key);
+    mock_versions_ok(&remote_only_server, Some(api_key));
     let remote_only = ZoteroDriver::new(
         &config_at(&remote_only_server.base_url(), Some(api_key)),
         TransportEnablement {
@@ -303,8 +243,8 @@ async fn read_service_selection_honors_enablement_and_fallback_rules() {
         then.into_inner().status(500);
     });
     let remote_ok_server = httpmock::MockServer::start();
-    mock_get_current_key_ok(&remote_ok_server, api_key);
-    mock_versions_ok_remote(&remote_ok_server, api_key);
+    mock_current_key_ok(&remote_ok_server, api_key);
+    mock_versions_ok(&remote_ok_server, Some(api_key));
     let local_fail_remote_ok = ZoteroDriver::new(
         &config_at_urls(&local_fail_server.base_url(), &remote_ok_server.base_url(), Some(api_key)),
         TransportEnablement::all(),
@@ -317,7 +257,7 @@ async fn read_service_selection_honors_enablement_and_fallback_rules() {
     }
 
     let local_ok_server = httpmock::MockServer::start();
-    mock_versions_ok_local(&local_ok_server);
+    mock_versions_ok(&local_ok_server, None);
     let remote_fail_server = httpmock::MockServer::start();
     remote_fail_server.get_current_key(|when, then| {
         when.zotero_api_key(api_key).zotero_api_version(3);
@@ -342,7 +282,7 @@ async fn indexing_source_facade_separates_metadata_resolution_and_web_stream_exe
 
     let api_key = "facade-test-secret";
     let local_server = httpmock::MockServer::start();
-    mock_versions_ok_local(&local_server);
+    mock_versions_ok(&local_server, None);
     local_server.get_item(|when, then| {
         when.library_type(types::LibraryType::Users)
             .library_id(0)
@@ -364,8 +304,8 @@ async fn indexing_source_facade_separates_metadata_resolution_and_web_stream_exe
     });
 
     let web_server = httpmock::MockServer::start();
-    mock_get_current_key_ok(&web_server, api_key);
-    mock_versions_ok_remote(&web_server, api_key);
+    mock_current_key_ok(&web_server, api_key);
+    mock_versions_ok(&web_server, Some(api_key));
     let web_download = web_server.mock(|when, then| {
         when.method(httpmock::Method::GET).path("/users/0/items/TARGET34/file");
         then.status(200).header("Content-Type", "application/pdf").body("%PDF-from-web");
@@ -414,7 +354,7 @@ async fn indexing_parent_ambiguity_does_not_fall_back_to_a_different_web_match()
 
     let api_key = "ambiguity-test-secret";
     let local_server = httpmock::MockServer::start();
-    mock_versions_ok_local(&local_server);
+    mock_versions_ok(&local_server, None);
     let second = types::Item {
         key: "PARENTXY".to_owned(),
         data: types::ReadItemData {
@@ -446,8 +386,8 @@ async fn indexing_parent_ambiguity_does_not_fall_back_to_a_different_web_match()
     });
 
     let web_server = httpmock::MockServer::start();
-    mock_get_current_key_ok(&web_server, api_key);
-    mock_versions_ok_remote(&web_server, api_key);
+    mock_current_key_ok(&web_server, api_key);
+    mock_versions_ok(&web_server, Some(api_key));
     let web_search = web_server.mock(|when, then| {
         when.method(httpmock::Method::GET).path("/users/0/items").query_param("q", "a paper");
         then.status(200)
@@ -508,9 +448,9 @@ async fn without_local_writes_the_write_service_is_remote_and_errors_without_aut
     let api_key = "test-key";
 
     let ok_server = httpmock::MockServer::start();
-    mock_versions_ok_local(&ok_server);
-    mock_get_current_key_ok(&ok_server, api_key);
-    mock_versions_ok_remote(&ok_server, api_key);
+    mock_versions_ok(&ok_server, None);
+    mock_current_key_ok(&ok_server, api_key);
+    mock_versions_ok(&ok_server, Some(api_key));
     let with_remote = ZoteroDriver::new(&config_at(&ok_server.base_url(), Some(api_key)), TransportEnablement::all())
         .await
         .expect("driver should construct");
@@ -528,7 +468,7 @@ async fn without_local_writes_the_write_service_is_remote_and_errors_without_aut
     assert!(matches!(no_remote.write_service().await, Err(DriverError::NoWriteBackend(_))));
 
     let auth_fail_server = httpmock::MockServer::start();
-    mock_versions_ok_local(&auth_fail_server);
+    mock_versions_ok(&auth_fail_server, None);
     auth_fail_server.get_current_key(|when, then| {
         when.zotero_api_key(api_key).zotero_api_version(3);
         then.into_inner().status(401);
@@ -639,7 +579,7 @@ async fn verification_failures_do_not_surface_api_key_in_error_strings() {
 async fn item_keys_missing_locally_are_read_from_the_web_together() {
     let api_key = "batch-fallback-secret";
     let local_server = httpmock::MockServer::start();
-    mock_versions_ok_local(&local_server);
+    mock_versions_ok(&local_server, None);
     let local_reads = local_server.mock(|when, then| {
         when.method(httpmock::Method::GET).path("/users/0/items").query_param("itemKey", "PARENTAB,WEBONLY2,MISSING3");
         then.status(200)
@@ -647,8 +587,8 @@ async fn item_keys_missing_locally_are_read_from_the_web_together() {
             .json_body(serde_json::to_value(vec![driver_parent_item()]).expect("serialize item"));
     });
     let web_server = httpmock::MockServer::start();
-    mock_get_current_key_ok(&web_server, api_key);
-    mock_versions_ok_remote(&web_server, api_key);
+    mock_current_key_ok(&web_server, api_key);
+    mock_versions_ok(&web_server, Some(api_key));
     let web_only = types::Item {
         key: "WEBONLY2".to_owned(),
         data: types::ReadItemData {
@@ -728,8 +668,8 @@ mod write_selection {
     ) -> ZoteroDriver {
         let web_url = match web {
             Some(web) => {
-                mock_get_current_key_ok(web, KEY);
-                mock_versions_ok_remote(web, KEY);
+                mock_current_key_ok(web, KEY);
+                mock_versions_ok(web, Some(KEY));
                 web.base_url()
             }
             None => "http://127.0.0.1:9".to_owned(),

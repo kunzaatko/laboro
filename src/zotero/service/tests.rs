@@ -9,29 +9,13 @@ use crate::zotero::contracts::WriteOutcomeStatus;
 use crate::zotero::contracts::{ItemOperation, WriteOptions};
 use crate::zotero::driver::{LocalClient, RemoteClient, SelectedReadService, TransportEnablement, ZoteroDriver};
 use crate::zotero::generated::zotero_web::types;
-use crate::zotero::{config::ZoteroConfig, transport::LAST_MODIFIED_VERSION_HEADER};
+use crate::zotero::transport::LAST_MODIFIED_VERSION_HEADER;
 use httpmock::Method::{DELETE, GET, PATCH, POST};
 use tokio::sync::Barrier;
 
 use super::{SearchParams, ZoteroService};
 
-mod generated {
-    #![expect(dead_code, clippy::all, reason = "Progenitor-generated httpmock helpers")]
-    include!(concat!(env!("OUT_DIR"), "/httpmock.rs"));
-}
-use generated::MockServerExt;
-
-fn config_at(url: &str, api_key: Option<&str>) -> ZoteroConfig {
-    ZoteroConfig {
-        local_base_url: url.parse().expect("valid base URL"),
-        web_base_url: url.parse().expect("valid base URL"),
-        api_key: api_key.map(str::to_owned),
-        library: crate::zotero::indexing_source::LibraryIdentity::new(
-            crate::zotero::indexing_source::LibraryType::Users,
-            0,
-        ),
-    }
-}
+use crate::zotero::test_fixtures::{MockServerExt, config_at, item, mock_current_key_ok, mock_versions_ok};
 
 fn item_data(item_type: &str, title: &str) -> types::ItemData {
     types::ItemData {
@@ -41,8 +25,9 @@ fn item_data(item_type: &str, title: &str) -> types::ItemData {
     }
 }
 
-fn item(key: &str, version: i64, item_type: &str, title: &str) -> types::Item {
-    crate::zotero::test_fixtures::item(key, version, item_type, title)
+fn mock_remote_auth(server: &httpmock::MockServer, api_key: &str) {
+    mock_current_key_ok(server, api_key);
+    mock_versions_ok(server, Some(api_key));
 }
 
 fn remote_service_for_test(server: &httpmock::MockServer, api_key: &str) -> ZoteroService<RemoteClient> {
@@ -52,41 +37,6 @@ fn remote_service_for_test(server: &httpmock::MockServer, api_key: &str) -> Zote
         &config_at(&server.base_url(), Some(api_key)),
         0,
     )
-}
-
-fn mock_local_health(server: &httpmock::MockServer) {
-    server.list_top_items(|when, then| {
-        when.library_type(types::LibraryType::Users)
-            .library_id(0)
-            .limit(NonZeroU64::new(1).expect("1 is non-zero"))
-            .format(types::OutputFormat::Json)
-            .zotero_api_version(3);
-        let empty: Vec<types::Item> = Vec::new();
-        then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "1");
-    });
-}
-
-fn mock_remote_auth(server: &httpmock::MockServer, api_key: &str) {
-    server.get_current_key(|when, then| {
-        when.zotero_api_key(api_key).zotero_api_version(3);
-        let key_info = types::KeyInfo {
-            access: None,
-            key: Some(api_key.to_owned()),
-            user_id: 0,
-            username: "test-user".to_owned(),
-        };
-        then.ok(&key_info);
-    });
-    server.list_top_items(|when, then| {
-        when.library_type(types::LibraryType::Users)
-            .library_id(0)
-            .limit(NonZeroU64::new(1).expect("1 is non-zero"))
-            .format(types::OutputFormat::Json)
-            .zotero_api_key(api_key)
-            .zotero_api_version(3);
-        let empty: Vec<types::Item> = Vec::new();
-        then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "1");
-    });
 }
 
 fn fast_remote_policy_for_tests() -> ClientPolicy {
@@ -134,7 +84,7 @@ fn shared_services_over_shared_remote_client_with_policy(
 #[tokio::test]
 async fn read_methods_route_through_gateway_and_return_expected_shapes() {
     let server = httpmock::MockServer::start();
-    mock_local_health(&server);
+    mock_versions_ok(&server, None);
 
     let get_item_response = item("JTEMAB23", 10, "book", "Gateway Item");
     server.get_item(|when, then| {
