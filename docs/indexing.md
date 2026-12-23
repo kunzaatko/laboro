@@ -277,13 +277,6 @@ pending states without indexing. Only tags that change are written, as
 automatic tags, and an item's other tags are kept. Excluded items lose their
 state tags. All names are set in [`[tags]`](configuration.md#sections).
 
-## The lock
-
-One writing index command runs at a time. `extract`, `sync` and `rebuild`
-without `--dry-run` hold an advisory lock on `<cache_dir>/index.lock`; a
-second one fails at once with a clear message. Dry runs, `status`, `eval` and
-the MCP server take no lock, so you can search while a sync runs.
-
 ## Progress output
 
 `extract`, `sync`, `rebuild`, `eval` and `search` start with a header on stderr
@@ -381,54 +374,54 @@ extract [======>                 ]      10/40 pages     20.0s elapsed, ≈ 1m 00
 `index eval` shows a bar over the queries and the queries in flight with their
 profile.
 
-### How the time left is estimated
+??? note "How the time left is estimated"
 
-Only what the run has measured is used; nothing is assumed from benchmarks or
-defaults. Until a stage has completed some work, its bar is a moving wave and
-it has no time left; likewise a queue that has received nothing yet. Until
-every running stage is measured, the overall row shows a wave and `no estimate
-yet`. Every run gets there: a stage that has only been answered from the caches,
-with no request sent, is taken to need no time; an embedding endpoint whose
-first request failed takes the stage's time per chunk; and a finished or failed
-attachment leaves the estimate.
+    Only what the run has measured is used; nothing is assumed from benchmarks or
+    defaults. Until a stage has completed some work, its bar is a moving wave and
+    it has no time left; likewise a queue that has received nothing yet. Until
+    every running stage is measured, the overall row shows a wave and `no estimate
+    yet`. Every run gets there: a stage that has only been answered from the caches,
+    with no request sent, is taken to need no time; an embedding endpoint whose
+    first request failed takes the stage's time per chunk; and a finished or failed
+    attachment leaves the estimate.
 
-- **Extraction:** each attachment's three phases at MinerU are measured: the
-  upload (bytes per second), the parse (pages, with MinerU's own parse time)
-  and the download (bytes per second, and result bytes per page). Parsing is
-  measured over the server's busy time, the union of the parse intervals: a
-  server that parses two attachments at once counts those seconds once, so
-  its seconds per page reflect how many it really parses at once.
-  `[mineru].concurrency` is not used. The extraction time left is a timeline:
-  MinerU parses everything not yet parsed at its measured rate (less what it
-  has done on the attachments it is parsing), after the next upload when it
-  holds nothing to parse; the last attachment to be uploaded parses alone; and
-  the last download follows. When the uploads or downloads are slower than
-  parsing, they set the time instead. Until each phase that still has work has
-  been measured once (in practice: until the first result has been
-  downloaded), there is no estimate. An attachment parsing for longer than its
-  pages measure counts as due now. MinerU reports no progress within a
-  document, so a document's pages count when its result arrives.
-- **Enrichment and embedding:** the working time per request or chunk, from the
-  moment a request gets its slot of the service's limit to its answer, times
-  the requests or chunks left in the run, divided by the chat models' `concurrency` or
-  `[embeddings.NAME].concurrency`. Each embedding endpoint is measured on its
-  own, at its own rate and limit, and the embedding time left is the sum over
-  the endpoints. Time spent waiting in the queue, for example for the next attachment to be
-  extracted, is not work. A batch's time is divided over its chunks. Cache
-  hits count as done but not in the mean, so the estimate assumes the rest
-  needs requests.
-- **Overall:** the stages form a pipeline. Extraction ends when its time left
-  is up. Enrichment ends at the later of two times: when extraction ends plus
-  the enrichment of the last attachment it extracts, and when all its work
-  still to come is done at its rate. Its work still to come is what is queued
-  plus, for the attachments not chunked yet, their pages times the requests
-  per page measured so far. Embedding follows enrichment the same way, and the
-  time left is the end of the last stage the run has. When extraction is the
-  bottleneck, the time left is extraction's plus the enrichment and embedding
-  of the last attachment.
+    - **Extraction:** each attachment's three phases at MinerU are measured: the
+      upload (bytes per second), the parse (pages, with MinerU's own parse time)
+      and the download (bytes per second, and result bytes per page). Parsing is
+      measured over the server's busy time, the union of the parse intervals: a
+      server that parses two attachments at once counts those seconds once, so
+      its seconds per page reflect how many it really parses at once.
+      `[mineru].concurrency` is not used. The extraction time left is a timeline:
+      MinerU parses everything not yet parsed at its measured rate (less what it
+      has done on the attachments it is parsing), after the next upload when it
+      holds nothing to parse; the last attachment to be uploaded parses alone; and
+      the last download follows. When the uploads or downloads are slower than
+      parsing, they set the time instead. Until each phase that still has work has
+      been measured once (in practice: until the first result has been
+      downloaded), there is no estimate. An attachment parsing for longer than its
+      pages measure counts as due now. MinerU reports no progress within a
+      document, so a document's pages count when its result arrives.
+    - **Enrichment and embedding:** the working time per request or chunk, from the
+      moment a request gets its slot of the service's limit to its answer, times
+      the requests or chunks left in the run, divided by the chat models' `concurrency` or
+      `[embeddings.NAME].concurrency`. Each embedding endpoint is measured on its
+      own, at its own rate and limit, and the embedding time left is the sum over
+      the endpoints. Time spent waiting in the queue, for example for the next attachment to be
+      extracted, is not work. A batch's time is divided over its chunks. Cache
+      hits count as done but not in the mean, so the estimate assumes the rest
+      needs requests.
+    - **Overall:** the stages form a pipeline. Extraction ends when its time left
+      is up. Enrichment ends at the later of two times: when extraction ends plus
+      the enrichment of the last attachment it extracts, and when all its work
+      still to come is done at its rate. Its work still to come is what is queued
+      plus, for the attachments not chunked yet, their pages times the requests
+      per page measured so far. Embedding follows enrichment the same way, and the
+      time left is the end of the last stage the run has. When extraction is the
+      bottleneck, the time left is extraction's plus the enrichment and embedding
+      of the last attachment.
 
-The time left is recomputed after every completion, so it moves; the
-percentage on the overall row never moves back.
+    The time left is recomputed after every completion, so it moves; the
+    percentage on the overall row never moves back.
 
 Piped or redirected, stderr gets the same header, result lines and summary as
 plain lines without control sequences:
@@ -491,13 +484,15 @@ many attachments at once, in two lanes:
   `[models.NAME].concurrency` per chat model, however many attachments and
   indexes are in progress.
 
-The summary counts are per attachment and index. The guarantees of a
-sequential run hold: an attachment is written to Qdrant only after all its
-chunks are embedded for every index, and its stale points are removed right
-after; one attachment's failure does not stop the others; deletions of removed
-attachments (`sync --all`) happen after every attachment is done; and the
-summary counts are the same. Ctrl-C stops everything except an attachment that
-is already being written, which finishes its write.
+??? note "Same results as a sequential run"
+
+    The summary counts are per attachment and index. The guarantees of a
+    sequential run hold: an attachment is written to Qdrant only after all its
+    chunks are embedded for every index, and its stale points are removed right
+    after; one attachment's failure does not stop the others; deletions of removed
+    attachments (`sync --all`) happen after every attachment is done; and the
+    summary counts are the same. Ctrl-C stops everything except an attachment that
+    is already being written, which finishes its write.
 
 The `concurrency` settings (1–64) change only speed, never results, so changing
 them does not re-index anything.
@@ -527,6 +522,13 @@ them does not re-index anything.
     remaining stage is done with the last attachment. Raise the server's
     `--concurrency` until the GPU is fully used, without running out of GPU
     memory, and `[mineru].concurrency` with it.
+
+??? note "One writing command at a time"
+
+    One writing index command runs at a time. `extract`, `sync` and `rebuild`
+    without `--dry-run` hold an advisory lock on `<cache_dir>/index.lock`; a
+    second one fails at once with a clear message. Dry runs, `status`, `eval` and
+    the MCP server take no lock, so you can search while a sync runs.
 
 ## `index status`
 

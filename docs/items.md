@@ -70,7 +70,7 @@ fails the command, naming the items.
 The translators run in the [Zotero translation server](https://github.com/zotero/translation-server),
 a separate HTTP service that Laboro only calls. `just services-up` runs the
 pinned image in the services pod on `127.0.0.1:1969` (see
-[Getting started](getting-started.md#with-the-services-pod)); without the
+[Getting started](getting-started.md#start-qdrant-and-mineru)); without the
 repository:
 
 ```bash
