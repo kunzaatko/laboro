@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.24.1](https://github.com/kunzaatko/laboro/compare/v0.24.0...v0.24.1) - 2026-12-23
+
+### Bug Fixes
+- *(output)* Fit eval queries to the terminal and drop zero cache counts from sync rows by [@kunzaatko](https://github.com/kunzaatko)
+- *(ci)* Configure Rust 1.94 through stable action by [@kunzaatko](https://github.com/kunzaatko)
+- *(extract)* Rows in the columns of index sync by [@kunzaatko](https://github.com/kunzaatko)
+
+### Documentation
+- Banner-styled recordings, eval and usage recordings, linked diagrams by [@kunzaatko](https://github.com/kunzaatko)
+
 ## [0.24.0](https://github.com/kunzaatko/laboro/compare/v0.23.0...v0.24.0) - 2026-12-23
 
 ### Features
