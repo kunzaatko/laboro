@@ -328,6 +328,8 @@ pub(super) struct StageView {
     pub(super) spend: Option<Spend>,
     /// `None` until a unit has been worked.
     pub(super) left: Option<Duration>,
+    /// Once the stage is done, the span from its first unit's start to its last one's end.
+    pub(super) took: Option<Duration>,
     pub(super) activity: Activity,
 }
 
@@ -1034,6 +1036,10 @@ impl Meter {
             .map(|track| {
                 let queue = self.queue(track);
                 let (total, estimated) = self.stage_total(track);
+                let activity = self.activity(track);
+                let took = (activity == Activity::Done)
+                    .then(|| Some(queue.last?.saturating_duration_since(queue.since?)))
+                    .flatten();
                 StageView {
                     track,
                     done: queue.done,
@@ -1043,7 +1049,8 @@ impl Meter {
                     rate: queue.rate(),
                     spend: self.spend.get(&track).copied(),
                     left: self.stage_left(track, now).and_then(seconds),
-                    activity: self.activity(track),
+                    took,
+                    activity,
                 }
             })
             .collect();
