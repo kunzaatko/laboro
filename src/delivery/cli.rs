@@ -649,9 +649,6 @@ async fn run_index_extract(source: ConfigSource, selectors: IndexSelectors) -> a
         }
         return Ok(exit_code(plan.has_failures()));
     }
-    if !selectors.json {
-        reporter.suspend(|| print!("{}", render_plan(&plan)));
-    }
     if plan.needs_extraction() {
         reporter.step(Step::CheckingMineru);
         service.ensure_server().await?;
@@ -686,8 +683,10 @@ async fn run_index_extract(source: ConfigSource, selectors: IndexSelectors) -> a
     }
     if reporter.is_live() {
         eprintln!("{}", summary_table(&rows, started.elapsed()));
+    } else if !output::quiet() {
+        let counts: Vec<String> = rows.iter().map(|(name, count)| format!("{name}={count}")).collect();
+        eprintln!("index: summary: {}", counts.join(" "));
     }
-    println!("index: extracted={extracted} failed={failed} total={}", outcomes.len());
     Ok(exit_code(failed > 0))
 }
 
@@ -1671,46 +1670,46 @@ fn render_plan(plan: &ExtractPlan) -> String {
     use std::fmt::Write;
     let mut output = String::new();
     for row in &plan.rows {
-        if let Some(selector) = &row.selector {
-            let failed = Row {
+        let planned = match &row.selector {
+            Some(selector) => Row {
                 change: Change::Fail,
-                head: format!("lookup_failed selector={}", safe_text(selector)),
-                title: None,
+                head: format!("{:<15}", "lookup failed"),
+                title: Some(safe_text(selector)),
                 tail: String::new(),
-            };
-            let _ = writeln!(output, "{}", output::row(&failed, Stream::Stdout, 0));
-            continue;
-        }
-        let (change, status) = match row.status {
-            TargetStatus::Cached => (Change::Same, "cached".to_owned()),
-            TargetStatus::NeedsExtraction(source) => (Change::Add, format!("needs_extraction source={source}")),
-            TargetStatus::Skipped => (Change::Same, "skipped".to_owned()),
-            TargetStatus::Excluded => (Change::Same, "excluded".to_owned()),
-            TargetStatus::Unavailable(reason) => (Change::Fail, format!("unavailable reason={reason}")),
-        };
-        let planned = Row {
-            change,
-            head: status,
-            title: None,
-            tail: format!(
-                "parent={} ({}) attachment={} ({}) filename={} size={}",
-                row.parent_key,
-                safe_text(row.parent_title.as_deref().unwrap_or("(untitled)")),
-                row.attachment_key,
-                safe_text(row.attachment_title.as_deref().unwrap_or("(untitled)")),
-                row.filename.as_deref().map(safe_filename).unwrap_or_else(|| "unknown".into()),
-                row.byte_length.map(crate::format::bytes).unwrap_or_else(|| "unknown".into()),
-            ),
+            },
+            None => {
+                let (change, action, detail) = match row.status {
+                    TargetStatus::Cached => (Change::Same, "cached", String::new()),
+                    TargetStatus::NeedsExtraction(source) => {
+                        let size = row.byte_length.map(crate::format::bytes);
+                        let source = source.replace('-', " ");
+                        (Change::Add, "extract", size.map_or(source.clone(), |size| format!("{source}, {size}")))
+                    }
+                    TargetStatus::Skipped => (Change::Same, "skip", "not a PDF".to_owned()),
+                    TargetStatus::Excluded => (Change::Same, "skip", "excluded".to_owned()),
+                    TargetStatus::Unavailable(reason) => (Change::Fail, "unavailable", reason.replace('_', " ")),
+                };
+                let key = format!("[{}]", row.attachment_key);
+                Row {
+                    change,
+                    head: format!("{action:<15}"),
+                    title: Some(safe_text(row.parent_title.as_deref().unwrap_or("(untitled)"))),
+                    tail: if detail.is_empty() {
+                        key
+                    } else {
+                        format!("{key} ({detail})")
+                    },
+                }
+            }
         };
         let _ = writeln!(output, "{}", output::row(&planned, Stream::Stdout, 0));
     }
     let count = |wanted: fn(&TargetStatus) -> bool| plan.rows.iter().filter(|row| wanted(&row.status)).count();
     let _ = writeln!(
         output,
-        "Totals: targets={} cached={} needs_extraction={} skipped={} unavailable={}",
-        plan.rows.len(),
-        count(|status| matches!(status, TargetStatus::Cached)),
+        "Totals (dry run): extract={} cached={} skipped={} unavailable={}",
         count(|status| matches!(status, TargetStatus::NeedsExtraction(_))),
+        count(|status| matches!(status, TargetStatus::Cached)),
         count(|status| matches!(status, TargetStatus::Skipped | TargetStatus::Excluded)),
         count(|status| matches!(status, TargetStatus::Unavailable(_))),
     );
@@ -2148,6 +2147,27 @@ mod delivery_contract_tests {
         assert_eq!(json["targets"][1]["source"], "local");
         assert_eq!(json["targets"][1]["filename"], "paper.pdf", "no local paths");
         assert_eq!(json["targets"][3], serde_json::json!({"status": "lookup_failed", "selector": "Missing title"}));
+    }
+
+    #[test]
+    fn extract_plan_rows_use_the_sync_columns() {
+        let row = |key: &str, status| TargetRow {
+            status,
+            parent_title: Some("A Title".to_owned()),
+            byte_length: Some(2_400_000),
+            ..TargetRow::new("P".to_owned(), key.to_owned())
+        };
+        let plan = ExtractPlan {
+            rows: vec![row("A", TargetStatus::NeedsExtraction("local-file")), row("B", TargetStatus::Cached)],
+            parents: Vec::new(),
+            withdrawn: Default::default(),
+            excluded: Vec::new(),
+        };
+        let text = console::strip_ansi_codes(&render_plan(&plan)).into_owned();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "+ extract         A Title [A] (local file, 2.3 MiB)");
+        assert_eq!(lines[1], "= cached          A Title [B]");
+        assert_eq!(lines[2], "Totals (dry run): extract=1 cached=1 skipped=0 unavailable=0");
     }
 
     /// Selector repeats collapse into one union (set semantics).
