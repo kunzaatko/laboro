@@ -217,6 +217,15 @@ To install hooks: `just setup-dev` or `pre-commit install-hooks`.
 6. **Add or update tests** for changed behavior — integration tests preferred
    for end-to-end flows, unit tests for domain logic
 
+## Documentation recordings
+
+The GIFs in `docs/assets/demo/` are recorded with [VHS](https://github.com/charmbracelet/vhs)
+from the tapes in `docs/tapes/`, against the "Landmark Papers" collection of the
+MCP Test library. `just docs-gifs` lists what it needs, starts every run from an
+empty demo collection and cache, and cleans up after itself. Re-record them
+when a change alters what `extract`, `sync`, `status`, `search`, `item list` or
+`item add` print, and before a release that did.
+
 ## Release Process
 
 Releases are automated via `cargo-release` + `cargo-dist`:

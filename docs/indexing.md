@@ -25,6 +25,8 @@ with or without a PDF, written after the attachments.
 
 ## Commands
 
+![laboro index sync on a collection of seven papers, played back 12 times faster](assets/demo/sync.gif){ loading=lazy }
+
 | Command | Does | Needs | Writes |
 |---|---|---|---|
 | `index extract` | parses PDFs into the cache only | Zotero, MinerU | cache |
@@ -68,6 +70,8 @@ laboro index search "How is the illumination phase estimated?"
 `index extract` is useful to parse a library on a machine with a GPU, or
 overnight, before the embedding endpoint and Qdrant are set up: a later `sync`
 finds every PDF in the cache.
+
+![laboro index extract parsing a 28-page paper with MinerU](assets/demo/extract.gif){ loading=lazy }
 
 ## Rebuilding
 
@@ -533,6 +537,8 @@ them does not re-index anything.
     the MCP server take no lock, so you can search while a sync runs.
 
 ## `index status`
+
+![laboro index status on the indexed collection](assets/demo/status.gif){ loading=lazy }
 
 `index status` takes the sync selectors (default `--all`) and answers "is my
 index in order?" without changing anything: it never contacts MinerU or the

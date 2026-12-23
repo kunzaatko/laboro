@@ -366,6 +366,8 @@ lists filter values (`laboro://search/facets/{field}`); see
 
 ## `laboro index search`
 
+![laboro index search with a local reranker](assets/demo/search.gif){ loading=lazy }
+
 `index search` runs one query from the command line, through the same path as
 the MCP tool, and prints a block per hit, then what the search spent, or with `--json`
 `{"hits": [...], "usage": {...}}`, the hits as the MCP tool returns them. When a

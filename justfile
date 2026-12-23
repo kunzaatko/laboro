@@ -312,6 +312,41 @@ docs:
 docs-build:
     uvx "zensical@{{ ZENSICAL_VERSION }}" build --strict --clean
 
+# Needs Zotero on the MCP Test library (with its "Landmark Papers" collection),
+# `just services-up none`, `just mineru-serve flash 1`, Ollama with the demo
+# config's models and `llama-server -hf gpustack/bge-reranker-v2-m3-GGUF:Q8_0
+# --reranking --port 8080`. Each run starts from an empty demo collection and
+# cache, so the recordings show the same work every time.
+[doc("Record the documentation GIFs in docs/assets/demo/ with VHS")]
+[group("docs")]
+docs-gifs:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo build --release --locked -q
+    # Paths under /tmp, so that the recordings show no home directory; the Zotero
+    # local key stays in .demo/ between runs.
+    export PATH="$PWD/target/release:$PATH" LABORO_CONFIG_DIR=/tmp/laboro LABORO_CACHE_DIR=/tmp/laboro/cache
+    unset ZOTERO_API_KEY
+    mkdir -p .demo docs/assets/demo
+    # Removes the demo points and all cached work.
+    clean() {
+        curl -sf -X DELETE http://localhost:6333/collections/laboro_test_demo >/dev/null || true
+        rm -rf "$LABORO_CONFIG_DIR"
+    }
+    reset() {
+        clean
+        mkdir -p "$LABORO_CACHE_DIR"
+        cp docs/tapes/demo.toml "$LABORO_CONFIG_DIR/config.toml"
+        if [[ -f .demo/zotero-local-keys.json ]]; then
+            ln -s "$PWD/.demo/zotero-local-keys.json" "$LABORO_CACHE_DIR/"
+        fi
+    }
+    trap clean EXIT
+    reset
+    vhs docs/tapes/extract.tape
+    reset
+    for tape in sync status search list add; do vhs "docs/tapes/$tape.tape"; done
+
 # Local MinerU API server. Runs in the foreground until interrupted; the first
 # start downloads Python, MinerU and its models. `flash` and `basic` are the
 # small-model tiers that run on CPU; `standard` (the default) gives clean LaTeX

@@ -26,6 +26,8 @@ LaTeX, together with the sentence that introduces them and the "where …"
 sentence that defines their symbols, and keyword search matches notation such as
 `g_{ij}` that embeddings miss.
 
+![laboro index sync indexing seven papers: extraction, enrichment and embedding run at once, each with its own bar](assets/demo/sync.gif){ loading=lazy }
+
 ## The pipeline at a glance
 
 ```mermaid

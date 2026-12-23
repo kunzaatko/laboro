@@ -1,0 +1,86 @@
+# Configuration for the documentation recordings (`just docs-gifs`): the MCP
+# Test library, local models and a throwaway Qdrant collection.
+
+[zotero]
+library_type = "users"
+library_id = "0"
+
+[mineru]
+url = "http://127.0.0.1:8000"
+tier = "flash"
+concurrency = 1
+
+[embeddings.qwen3]
+api = "openai"
+base_url = "http://localhost:11434/v1"
+model = "qwen3-embedding:0.6b"
+dimensions = 1024
+concurrency = 4
+price = { input = 0.0 }
+query_prefix = "Instruct: Given a question about a scientific or mathematical text, retrieve passages that answer it\nQuery: "
+
+[models.local]
+base_url = "http://localhost:11434/v1"
+model = "gemma4:e2b"
+reasoning_effort = "none"
+concurrency = 4
+price = { input = 0.0, output = 0.0 }
+
+[enrichment.context]
+model = "local"
+
+[enrichment.tables]
+model = "local"
+
+[vectors.body]
+type = "dense"
+level = "chunk"
+embedding = "qwen3"
+context = ["title", "headings", "enrichment", "element_descriptions"]
+
+[vectors.keywords]
+type = "bm25"
+level = "chunk"
+
+[vectors.paper]
+type = "dense"
+level = "document"
+embedding = "qwen3"
+fields = ["title", "abstractNote", "tags"]
+
+[vectors]
+tables = { type = "dense", level = "table", embedding = "qwen3", context = ["title", "headings"] }
+
+[indexes.main]
+collection = "laboro_test_demo"
+vectors = ["body", "keywords", "paper", "tables"]
+
+[qdrant]
+url = "http://localhost:6334"
+
+[rerankers.bge]
+api = "cohere"
+base_url = "http://127.0.0.1:8080/v1"
+model = "bge-reranker-v2-m3"
+price = { input = 0.0 }
+
+[retrieval]
+default = "hybrid"
+
+[retrieval.hybrid]
+description = "General questions about the content of papers: concepts, methods, results. Returns passages."
+index = "main"
+prefetch = [
+  { vector = "body", candidates = 50 },
+  { vector = "keywords", candidates = 50 },
+]
+fusion = "rrf"
+rerank = { reranker = "bge", candidates = 20, text = ["title", "headings", "text"] }
+
+[retrieval.papers]
+description = "Which papers are about a topic: one hit per paper. Returns papers, not passages."
+index = "main"
+prefetch = [{ vector = "paper", candidates = 50 }]
+
+[usage]
+log = false
