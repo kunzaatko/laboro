@@ -12,6 +12,7 @@ repo_url = "https://github.com/kunzaatko/laboro"
 repo_name = "kunzaatko/laboro"
 edit_uri = "edit/trunk/docs/"
 docs_dir = "docs"
+extra_css = ["stylesheets/extra.css"]
 site_dir = "site"
 
 nav = [

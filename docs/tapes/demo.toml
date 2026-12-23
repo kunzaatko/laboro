@@ -1,5 +1,6 @@
 # Configuration for the documentation recordings (`just docs-gifs`): the MCP
-# Test library, local models and a throwaway Qdrant collection.
+# Test library, local models and a throwaway Qdrant collection. The local
+# models cost nothing; their prices here are made up, to show the cost columns.
 
 [zotero]
 library_type = "users"
@@ -16,7 +17,7 @@ base_url = "http://localhost:11434/v1"
 model = "qwen3-embedding:0.6b"
 dimensions = 1024
 concurrency = 4
-price = { input = 0.0 }
+price = { input = 0.02 }
 query_prefix = "Instruct: Given a question about a scientific or mathematical text, retrieve passages that answer it\nQuery: "
 
 [models.local]
@@ -24,7 +25,7 @@ base_url = "http://localhost:11434/v1"
 model = "gemma4:e2b"
 reasoning_effort = "none"
 concurrency = 4
-price = { input = 0.0, output = 0.0 }
+price = { input = 0.10, output = 0.40, cached = 0.025 }
 
 [enrichment.context]
 model = "local"
@@ -62,7 +63,7 @@ url = "http://localhost:6334"
 api = "cohere"
 base_url = "http://127.0.0.1:8080/v1"
 model = "bge-reranker-v2-m3"
-price = { input = 0.0 }
+price = { input = 0.05 }
 
 [retrieval]
 default = "hybrid"
@@ -83,4 +84,4 @@ index = "main"
 prefetch = [{ vector = "paper", candidates = 50 }]
 
 [usage]
-log = false
+log = true

@@ -26,24 +26,35 @@ LaTeX, together with the sentence that introduces them and the "where …"
 sentence that defines their symbols, and keyword search matches notation such as
 `g_{ij}` that embeddings miss.
 
-![laboro index sync indexing seven papers: extraction, enrichment and embedding run at once, each with its own bar](assets/demo/sync.gif){ loading=lazy }
+![laboro index sync indexing seven papers: extraction, enrichment and embedding run at once, each with its own bar](assets/demo/sync.gif){ .demo loading=lazy }
+
+*The costs shown come from made-up prices: these models run locally, for free. Yours depend on your providers.*
 
 ## The pipeline at a glance
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
 flowchart TB
-    subgraph idx ["laboro index sync"]
+    subgraph idx ["<code>laboro index sync</code>"]
         direction TB
-        zotero["Zotero<br/>PDFs + item data"] --> mineru["MinerU<br/>parse (cached)"]
-        mineru --> chunk["chunk + enrich<br/>(cached)"]
-        chunk --> embed["embed per vector<br/>(cached)"]
+        zotero("<b>Zotero</b><br/><i>PDFs + item data</i>") --> mineru("<b>MinerU</b><br/><i>parse (cached)</i>")
+        mineru --> chunk("<b>chunk + enrich</b><br/><i>(cached)</i>")
+        chunk --> embed("<b>embed per vector</b><br/><i>(cached)</i>")
     end
-    embed --> qdrant[("Qdrant")]
-    subgraph srch ["zotero_semantic_search"]
+    embed --> qdrant[("<b>Qdrant</b>")]
+    subgraph srch ["<code>zotero_semantic_search</code>"]
         direction TB
-        client["MCP client"] --> profile["retrieval profile"]
+        client("<b>MCP client</b>") --> profile("<b>retrieval profile</b>")
     end
     profile --> qdrant
+    click mineru href "getting-started/#start-qdrant-and-mineru"
+    click chunk href "chunking/"
+    click embed href "configuration/#vectorsname"
+    click client href "mcp-clients/"
+    click profile href "search/#retrieval-profiles"
+    classDef default rx:14,ry:14
+    style idx rx:14,ry:14
+    style srch rx:14,ry:14
 ```
 
 [How indexing and search fit together](concepts.md) explains each step and the

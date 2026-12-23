@@ -315,7 +315,8 @@ docs-build:
 # Needs Zotero on the MCP Test library (with its "Landmark Papers" collection),
 # `just services-up none`, `just mineru-serve flash 1`, Ollama with the demo
 # config's models and `llama-server -hf gpustack/bge-reranker-v2-m3-GGUF:Q8_0
-# --reranking --port 8080`. Each run starts from an empty demo collection and
+# --reranking --port 8080 -c 8192 -b 8192 -ub 8192` (a rerank input must fit
+# one batch). Each run starts from an empty demo collection and
 # cache, so the recordings show the same work every time.
 [doc("Record the documentation GIFs in docs/assets/demo/ with VHS")]
 [group("docs")]
@@ -345,7 +346,7 @@ docs-gifs:
     reset
     vhs docs/tapes/extract.tape
     reset
-    for tape in sync status search list add; do vhs "docs/tapes/$tape.tape"; done
+    for tape in sync status search eval usage list add; do vhs "docs/tapes/$tape.tape"; done
 
 # Local MinerU API server. Runs in the foreground until interrupted; the first
 # start downloads Python, MinerU and its models. `flash` and `basic` are the

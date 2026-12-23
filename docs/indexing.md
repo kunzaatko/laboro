@@ -25,7 +25,9 @@ with or without a PDF, written after the attachments.
 
 ## Commands
 
-![laboro index sync on a collection of seven papers, played back 12 times faster](assets/demo/sync.gif){ loading=lazy }
+![laboro index sync on a collection of seven papers, played back 12 times faster](assets/demo/sync.gif){ .demo loading=lazy }
+
+*The costs shown come from made-up prices: these models run locally, for free. Yours depend on your providers.*
 
 | Command | Does | Needs | Writes |
 |---|---|---|---|
@@ -71,7 +73,7 @@ laboro index search "How is the illumination phase estimated?"
 overnight, before the embedding endpoint and Qdrant are set up: a later `sync`
 finds every PDF in the cache.
 
-![laboro index extract parsing a 28-page paper with MinerU](assets/demo/extract.gif){ loading=lazy }
+![laboro index extract parsing a 28-page paper with MinerU](assets/demo/extract.gif){ .demo loading=lazy }
 
 ## Rebuilding
 
@@ -209,8 +211,9 @@ is `in trash`, `excluded`, `not in library` (`--all` only) or, for a document
 point, the same prefixed with `document,`, or `document, no longer qualifies`
 (no title, or not a regular item).
 
-`extract --dry-run` marks its rows the same way: `+ needs_extraction`,
-`= cached`, `= skipped`, `! unavailable`.
+`extract` uses the same columns: `+ extract` with the source and size
+(`--dry-run`) or the chunk count and time taken, `= cached`, `= skip`,
+`! unavailable`.
 
 With `--json`, `extract`, `sync` and `rebuild` print one JSON object on stdout
 instead, with or without `--dry-run`; rows and notes go to stderr. `sync` and
@@ -538,7 +541,9 @@ them does not re-index anything.
 
 ## `index status`
 
-![laboro index status on the indexed collection](assets/demo/status.gif){ loading=lazy }
+![laboro index status on the indexed collection](assets/demo/status.gif){ .demo loading=lazy }
+
+*The costs shown come from made-up prices: these models run locally, for free. Yours depend on your providers.*
 
 `index status` takes the sync selectors (default `--all`) and answers "is my
 index in order?" without changing anything: it never contacts MinerU or the
@@ -581,6 +586,10 @@ report still prints, and the exit status is non-zero. `--json` prints the
 report as JSON on stdout.
 
 ## `index eval`
+
+![laboro index eval of twelve queries on the seven papers, for two profiles](assets/demo/eval.gif){ .demo loading=lazy }
+
+*The costs shown come from made-up prices: these models run locally, for free. Yours depend on your providers. The query file is [`docs/tapes/landmark-queries.toml`](https://github.com/kunzaatko/laboro/blob/trunk/docs/tapes/landmark-queries.toml).*
 
 `index eval` measures how well retrieval profiles find the passages you
 expect. It runs each query of a TOML file through the same search path as
@@ -746,6 +755,10 @@ without it re-indexes every attachment, and embedding and enrichment cache
 entries written before it have no usage and are computed again once.
 
 ### The usage log
+
+![laboro usage after indexing and a search](assets/demo/usage.gif){ .demo loading=lazy }
+
+*The costs shown come from made-up prices: these models run locally, for free. Yours depend on your providers.*
 
 Every run that sends model requests (`sync`, `rebuild`, `index search`,
 `index eval` and the MCP server's `zotero_semantic_search`) appends one JSON
