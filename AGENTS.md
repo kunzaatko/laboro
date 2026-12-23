@@ -29,6 +29,7 @@ just mineru-serve [tier] [concurrency] # native MinerU in the foreground (Apple 
 just mineru-openapi   # refresh openapi/mineru-api.json from the running MinerU server
 just docs             # serve the documentation site (Zensical) with live reload
 just docs-build       # build the site into site/ (--strict: fails on broken links)
+just docs-gifs        # record the docs GIFs with VHS (needs Zotero, services, Ollama, a reranker)
 ```
 
 CI gates (must pass before merge):

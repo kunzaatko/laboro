@@ -237,3 +237,4 @@ pyrightconfig.json
 progress-recording.cast
 single-progress-recording.cast
 TODO*.md
+/.demo/

@@ -18,6 +18,8 @@ downloaded until you ask for it.
 
 ## Listing items
 
+![laboro item list, then its JSON through jq into item enrich](assets/demo/list.gif){ loading=lazy }
+
 `item list` prints the selected top-level items, all of them without selectors.
 It only reads. On a terminal it prints aligned columns under bold headers: the
 key (dimmed), the citation key, the item type, the year and the title
@@ -115,6 +117,8 @@ Anything else is reported as `invalid` without a request. The same work given
 twice (a DOI and its URL, an ISBN-10 and its ISBN-13) is looked up once.
 
 ## Adding
+
+![laboro item add previewing a new paper and a duplicate](assets/demo/add.gif){ loading=lazy }
 
 ```bash
 laboro item add 10.2307/4486062 arXiv:1706.03762
