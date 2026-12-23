@@ -10,11 +10,7 @@ use crate::zotero::transport::LAST_MODIFIED_VERSION_HEADER;
 
 use super::{Client, ClientPolicy, RequestClass, RetryPolicy, Source, local_policy, remote_policy};
 
-mod generated {
-    #![expect(dead_code, clippy::all, reason = "Progenitor-generated httpmock helpers")]
-    include!(concat!(env!("OUT_DIR"), "/httpmock.rs"));
-}
-use generated::MockServerExt;
+use crate::zotero::test_fixtures::{MockServerExt, item};
 
 const SERVER_DIRECTED_PAUSE: Duration = Duration::from_secs(1);
 // CI schedulers can resume tasks slightly after/around wall-clock boundaries.
@@ -48,10 +44,6 @@ fn item_data(item_type: &str, title: &str) -> types::ItemData {
         title: Some(title.into()),
         ..Default::default()
     }
-}
-
-fn item(key: &str, version: i64, item_type: &str, title: &str) -> types::Item {
-    crate::zotero::test_fixtures::item(key, version, item_type, title)
 }
 
 #[tokio::test]

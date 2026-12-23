@@ -29,7 +29,6 @@
 #![cfg(test)]
 
 use crate::zotero::client::no_throttle_no_backoff_policies;
-use crate::zotero::config::ZoteroConfig;
 use crate::zotero::contracts::WriteError;
 use crate::zotero::driver::{TransportEnablement, ZoteroDriver};
 use crate::zotero::generated::zotero_web::types;
@@ -39,41 +38,7 @@ use crate::zotero::transport::LAST_MODIFIED_VERSION_HEADER;
 // (one per OpenAPI operation) and use patterns clippy flags. These are
 // generated and outside our control, so we isolate them in a submodule with
 // targeted allows — the handwritten tests below remain fully clippy-clean.
-/// Progenitor-generated `httpmock` helpers (from `OUT_DIR/httpmock.rs`).
-///
-/// Exposes the `MockServerExt` trait and `operations` module. Suppresses
-/// warnings that apply only to the generated code.
-mod generated {
-    #![expect(dead_code, clippy::all, reason = "Progenitor-generated httpmock helpers")]
-    include!(concat!(env!("OUT_DIR"), "/httpmock.rs"));
-}
-use generated::MockServerExt;
-
-fn mock_health_check(server: &httpmock::MockServer) {
-    let limit = std::num::NonZeroU64::new(1).expect("1 is non-zero");
-    server.list_top_items(|when, then| {
-        when.library_type(types::LibraryType::Users)
-            .library_id(0)
-            .limit(limit)
-            .format(types::OutputFormat::Json)
-            .zotero_api_version(3);
-        let empty: Vec<types::Item> = Vec::new();
-        then.ok(&empty).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "1");
-    });
-}
-
-fn mock_remote_auth(server: &httpmock::MockServer) {
-    server.get_current_key(|when, then| {
-        when.zotero_api_key("test-key").zotero_api_version(3);
-        let key_info = types::KeyInfo {
-            access: None,
-            key: Some("test-key".into()),
-            user_id: 0,
-            username: "test-user".into(),
-        };
-        then.ok(&key_info);
-    });
-}
+use crate::zotero::test_fixtures::{MockServerExt, config_at, mock_current_key_ok, mock_versions_ok};
 
 /// Builds a `ZoteroDriver` pointing at the given mock server URL, using
 /// throttling- and backoff-free policies so the tests stay fast and
@@ -82,15 +47,7 @@ fn mock_remote_auth(server: &httpmock::MockServer) {
 /// behavior — so they must not be slowed by the production default local/remote
 /// policies.
 async fn driver_at(url: &str, with_api_key: bool) -> ZoteroDriver {
-    let config = ZoteroConfig {
-        local_base_url: url.parse().expect("valid base URL"),
-        web_base_url: url.parse().expect("valid base URL"),
-        api_key: with_api_key.then_some("test-key".into()),
-        library: crate::zotero::indexing_source::LibraryIdentity::new(
-            crate::zotero::indexing_source::LibraryType::Users,
-            0,
-        ),
-    };
+    let config = config_at(url, with_api_key.then_some("test-key"));
     let policies = no_throttle_no_backoff_policies();
     ZoteroDriver::new_with_policies(&config, TransportEnablement::all(), &policies)
         .await
@@ -102,8 +59,8 @@ async fn driver_at(url: &str, with_api_key: bool) -> ZoteroDriver {
 /// returned server.
 async fn write_fixture() -> (httpmock::MockServer, ZoteroDriver) {
     let server = httpmock::MockServer::start();
-    mock_health_check(&server);
-    mock_remote_auth(&server);
+    mock_versions_ok(&server, None);
+    mock_current_key_ok(&server, "test-key");
     let driver = driver_at(&server.base_url(), true).await;
     (server, driver)
 }
@@ -167,7 +124,7 @@ fn item(key: &str, version: i64, item_type: &str, title: &str) -> types::Item {
 #[tokio::test]
 async fn read_get_item_parses_response_and_version() {
     let server = httpmock::MockServer::start();
-    mock_health_check(&server);
+    mock_versions_ok(&server, None);
 
     let item = item("ABCD2345", 42, "book", "The Pragmatic Programmer");
 
@@ -191,7 +148,7 @@ async fn read_get_item_parses_response_and_version() {
 #[tokio::test]
 async fn read_get_item_maps_404_to_api_error() {
     let server = httpmock::MockServer::start();
-    mock_health_check(&server);
+    mock_versions_ok(&server, None);
 
     server.get_item(|when, then| {
         when.library_type(types::LibraryType::Users).library_id(0).item_key(&"NTFND9XY".parse().expect("valid key"));
@@ -269,7 +226,7 @@ async fn canonical_types_reuse_across_operation_builders() {
 #[tokio::test]
 async fn read_search_items_returns_versioned_list() {
     let server = httpmock::MockServer::start();
-    mock_health_check(&server);
+    mock_versions_ok(&server, None);
 
     let items =
         vec![item("KEY2345A", 10, "journalArticle", "Rust Safety"), item("KEY2345B", 11, "book", "Async Patterns")];
@@ -296,8 +253,8 @@ async fn read_search_items_returns_versioned_list() {
 #[tokio::test]
 async fn write_patch_item_returns_new_version() {
     let server = httpmock::MockServer::start();
-    mock_health_check(&server);
-    mock_remote_auth(&server);
+    mock_versions_ok(&server, None);
+    mock_current_key_ok(&server, "test-key");
 
     let patch = types::ItemPatch {
         title: Some("Updated Title".into()),
@@ -389,8 +346,8 @@ async fn write_patch_item_412_maps_to_conflict() {
 #[tokio::test]
 async fn write_delete_item_returns_new_version() {
     let server = httpmock::MockServer::start();
-    mock_health_check(&server);
-    mock_remote_auth(&server);
+    mock_versions_ok(&server, None);
+    mock_current_key_ok(&server, "test-key");
 
     server.delete_item(|when, then| {
         when.library_type(types::LibraryType::Users)
@@ -432,8 +389,8 @@ async fn write_delete_item_412_maps_to_conflict() {
 #[tokio::test]
 async fn write_create_item_returns_key_and_version() {
     let server = httpmock::MockServer::start();
-    mock_health_check(&server);
-    mock_remote_auth(&server);
+    mock_versions_ok(&server, None);
+    mock_current_key_ok(&server, "test-key");
 
     let item = item_data("book", "New Book");
 
@@ -524,7 +481,7 @@ async fn write_delete_item_428_maps_to_api_error() {
 #[tokio::test]
 async fn read_get_item_forbidden_maps_to_api_error() {
     let server = httpmock::MockServer::start();
-    mock_health_check(&server);
+    mock_versions_ok(&server, None);
 
     server.get_item(|when, then| {
         when.library_type(types::LibraryType::Users).library_id(0).item_key(&"56789ABD".parse().expect("valid key"));

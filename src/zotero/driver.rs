@@ -630,7 +630,7 @@ impl<'a> SelectedWriteService<'a> {
         filename: &str,
         file_data: &[u8],
     ) -> Result<Option<i64>, WriteError> {
-        on_target!(self, service => service.upload_new_file(attachment_key, filename, file_data).await)
+        on_target!(self, service => service.upload_new_file(attachment_key, filename, file_data, None).await)
     }
 }
 

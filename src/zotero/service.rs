@@ -1256,18 +1256,7 @@ where
         } else {
             // Need to fetch current tags for incremental update.
             let current = self.get_item_to_write(item_key).await?;
-            let mut current_tags: Vec<String> = current.data.tags.iter().map(|t| t.tag.clone()).collect();
-            if let Some(remove_tags) = remove {
-                current_tags.retain(|t| !remove_tags.contains(t));
-            }
-            if let Some(add_tags) = add {
-                for t in add_tags {
-                    if !current_tags.contains(t) {
-                        current_tags.push(t.clone());
-                    }
-                }
-            }
-            current_tags
+            merge(current.data.tags.into_iter().map(|t| t.tag).collect(), add, remove)
                 .into_iter()
                 .map(|t| types::Tag {
                     tag: t,
@@ -1350,19 +1339,7 @@ where
         let new_collections: Vec<String> = if let Some(set_cols) = set {
             set_cols.to_vec()
         } else {
-            let current = self.get_item_to_write(item_key).await?;
-            let mut cols = current.data.collections;
-            if let Some(remove_cols) = remove {
-                cols.retain(|c| !remove_cols.contains(c));
-            }
-            if let Some(add_cols) = add {
-                for c in add_cols {
-                    if !cols.contains(c) {
-                        cols.push(c.clone());
-                    }
-                }
-            }
-            cols
+            merge(self.get_item_to_write(item_key).await?.data.collections, add, remove)
         };
 
         let patch = types::ItemPatch {
@@ -1543,7 +1520,7 @@ where
             ..Default::default()
         };
         let created = self.create_attachment(attachment_item, library_version).await?;
-        let registered = self.upload_new_file(&created.item_key, filename, &file_data).await?;
+        let registered = self.upload_new_file(&created.item_key, filename, &file_data, None).await?;
         // The registration changes the attachment again; its version is the one to write with next.
         Ok(WriteResult {
             new_version: registered.unwrap_or(created.new_version),
@@ -1581,23 +1558,26 @@ where
         }
     }
 
-    /// Uploads the file of a new (fileless) stored attachment: upload authorization with
-    /// `If-None-Match: *`, the upload itself unless the server already has the file, and its
-    /// registration (steps 2-4 of [`Self::attach_file`]). The local API answers with an upload URL
-    /// on itself, the web API with one on its storage service. Returns the version after the
-    /// registration, `None` when the server had the file already and nothing changed.
+    /// Uploads the file of a stored attachment: upload authorization with `If-Match:
+    /// <existing_md5>` when replacing a file or `If-None-Match: *` for a new (fileless) one, the
+    /// upload itself unless the server already has the file, and its registration (steps 2-4 of
+    /// [`Self::attach_file`]). The local API answers with an upload URL on itself, the web API with
+    /// one on its storage service. Returns the version after the registration, `None` when the
+    /// server had the file already and nothing changed.
     pub(crate) async fn upload_new_file(
         &self,
         attachment_key: &str,
         filename: &str,
         file_data: &[u8],
+        existing_md5: Option<&str>,
     ) -> Result<Option<i64>, WriteError> {
         let md5_hash = compute_md5_hex(file_data);
         let filesize = file_data.len() as i64;
         let mtime = current_mtime_millis();
 
         // Step 2: Get upload authorization.
-        let auth_response = self.authorize_upload(attachment_key, filename, &md5_hash, filesize, mtime, None).await?;
+        let auth_response =
+            self.authorize_upload(attachment_key, filename, &md5_hash, filesize, mtime, existing_md5).await?;
 
         // If the file already exists (exists=1), skip upload.
         if auth_response.exists.map(|e| *e == 1).unwrap_or(false) {
@@ -1640,50 +1620,14 @@ where
         let file_data = read_file_blocking(file_path).await?;
         let filename = filename_from_path(file_path)?;
 
-        let md5_hash = compute_md5_hex(&file_data);
-        let filesize = file_data.len() as i64;
-        let mtime = current_mtime_millis();
-
         // Fetch the attachment item via raw HTTP to get its current `md5` field.
         // The generated `ItemData` type doesn't capture `md5`, so we parse the
         // raw JSON response. We also check the item version precondition here.
         let existing_md5 = self.get_attachment_md5(attachment_key, expected_version).await?;
+        let new_version = self.upload_new_file(attachment_key, filename, &file_data, existing_md5.as_deref()).await?;
 
-        // Get upload authorization with If-Match (for replace) or If-None-Match
-        // (for new files without an existing MD5).
-        let auth_response = self
-            .authorize_upload(attachment_key, filename, &md5_hash, filesize, mtime, existing_md5.as_deref())
-            .await?;
-
-        if auth_response.exists.map(|e| *e == 1).unwrap_or(false) {
-            // File already exists on server — return the current item version.
-            return Ok(WriteResult {
-                item_key: attachment_key.to_owned(),
-                new_version: expected_version,
-            });
-        }
-
-        // Upload file.
-        if let (Some(upload_url), Some(prefix), Some(suffix)) =
-            (auth_response.url.as_deref(), auth_response.prefix.as_deref(), auth_response.suffix.as_deref())
-        {
-            self.upload_file(upload_url, &auth_response.content_type, prefix, &file_data, suffix).await?;
-        } else {
-            return Err(WriteError::Api {
-                status: 200,
-                message: "Upload authorization response missing url/prefix/suffix".into(),
-            });
-        }
-
-        // Register upload and capture the actual post-write version.
-        let upload_key = auth_response.upload_key.ok_or_else(|| WriteError::Api {
-            status: 200,
-            message: "Upload authorization response missing uploadKey".into(),
-        })?;
-        let new_version = self.register_upload(attachment_key, &upload_key).await?;
-
-        // Fall back to the expected version if the server didn't return a
-        // Last-Modified-Version header (shouldn't happen, but be defensive).
+        // Without a registration (the server had the file) or a Last-Modified-Version
+        // header, the item is unchanged at the expected version.
         Ok(WriteResult {
             item_key: attachment_key.to_owned(),
             new_version: new_version.unwrap_or(expected_version),
@@ -1970,6 +1914,17 @@ pub(crate) async fn read_file_blocking(file_path: &str) -> Result<Vec<u8>, Write
 /// file name component.
 ///
 /// Shared by `attach_file` and `replace_file`.
+/// Applies removals, then appends additions not already present, keeping the current order.
+fn merge(mut current: Vec<String>, add: Option<&[String]>, remove: Option<&[String]>) -> Vec<String> {
+    current.retain(|value| !remove.is_some_and(|remove| remove.contains(value)));
+    for value in add.unwrap_or_default() {
+        if !current.contains(value) {
+            current.push(value.clone());
+        }
+    }
+    current
+}
+
 pub(crate) fn filename_from_path(file_path: &str) -> Result<&str, WriteError> {
     std::path::Path::new(file_path)
         .file_name()

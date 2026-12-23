@@ -9,34 +9,23 @@ use crate::zotero::indexing_source::{
     AttachmentSource, ItemSelector, LibraryIdentity, LibraryType, ResolvedParentItem, SourceOutcome, TitleSelector,
 };
 use crate::zotero::service::ZoteroService;
-use crate::zotero::{config::ZoteroConfig, transport::LAST_MODIFIED_VERSION_HEADER};
+use crate::zotero::transport::LAST_MODIFIED_VERSION_HEADER;
 use serde_json::{Map, Value, json};
 
-mod generated {
-    #![expect(dead_code, clippy::all, reason = "Progenitor-generated httpmock helpers")]
-    include!(concat!(env!("OUT_DIR"), "/httpmock.rs"));
-}
-use generated::MockServerExt;
-
-fn config_at(url: &str) -> ZoteroConfig {
-    ZoteroConfig {
-        local_base_url: url.parse().expect("valid base URL"),
-        web_base_url: url.parse().expect("valid base URL"),
-        api_key: None,
-        library: LibraryIdentity::new(LibraryType::Users, 0),
-    }
-}
+use crate::zotero::test_fixtures::{MockServerExt, config_at};
 
 fn local_service(server: &httpmock::MockServer) -> ZoteroService<LocalClient> {
     let client = Client::new(Source::Local, &server.base_url(), &no_throttle_no_backoff_policies().local);
-    ZoteroService::new(LocalClient::from_shared_client_for_tests(client), &config_at(&server.base_url()), 0)
+    ZoteroService::new(LocalClient::from_shared_client_for_tests(client), &config_at(&server.base_url(), None), 0)
 }
 
 fn remote_service(server: &httpmock::MockServer) -> ZoteroService<RemoteClient> {
     let client = Client::new(Source::Remote, &server.base_url(), &no_throttle_no_backoff_policies().remote);
-    let mut config = config_at(&server.base_url());
-    config.api_key = Some("test-api-key".to_owned());
-    ZoteroService::new(RemoteClient::from_shared_client_for_tests(client), &config, 0)
+    ZoteroService::new(
+        RemoteClient::from_shared_client_for_tests(client),
+        &config_at(&server.base_url(), Some("test-api-key")),
+        0,
+    )
 }
 
 fn mock_raw_item_get(server: &httpmock::MockServer, key: &str, body: &Value) {
