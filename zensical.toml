@@ -18,6 +18,7 @@ nav = [
   { "Home" = "index.md" },
   { "Getting started" = "getting-started.md" },
   { "Guide" = [
+    { "How it fits together" = "concepts.md" },
     { "Configuration" = "configuration.md" },
     { "Indexing" = "indexing.md" },
     { "Search" = "search.md" },

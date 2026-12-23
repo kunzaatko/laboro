@@ -74,66 +74,84 @@ laboro --help
 
 ## Start Qdrant and MinerU
 
-### With the services pod
+Run them in a Podman pod, with MinerU natively on the Apple GPU, or any other way:
 
-A checkout of the repository has [`just`](https://github.com/casey/just)
-recipes that run the pinned Qdrant, MinerU and Zotero translation server in one
-[Podman](https://podman.io) pod named `laboro`, published on loopback only:
+=== "Services pod"
 
-| Service | Address |
-|---|---|
-| Qdrant REST | `127.0.0.1:6333` |
-| Qdrant gRPC (what Laboro uses) | `127.0.0.1:6334` |
-| MinerU API | `127.0.0.1:8000` |
-| Zotero translation server (for [adding items](items.md)) | `127.0.0.1:1969` |
+    A checkout of the repository has [`just`](https://github.com/casey/just)
+    recipes that run the pinned Qdrant, MinerU and Zotero translation server in one
+    [Podman](https://podman.io) pod named `laboro`, published on loopback only:
 
-```bash
-just services-up            # tier: flash | basic | standard (default) | advanced | none
-just services-ready         # wait for Qdrant /readyz, MinerU /v1/health and the translation server
-just services-logs mineru   # follow one container's logs (qdrant | mineru | translator; default all)
-just services-down          # remove the pod; the volumes are kept
-```
+    | Service | Address |
+    |---|---|
+    | Qdrant REST | `127.0.0.1:6333` |
+    | Qdrant gRPC (what Laboro uses) | `127.0.0.1:6334` |
+    | MinerU API | `127.0.0.1:8000` |
+    | Zotero translation server (for [adding items](items.md)) | `127.0.0.1:1969` |
 
-- The first `services-up` builds the MinerU image (`just mineru-image`, about
-  1 GB). MinerU publishes no CPU image, so it is built from
-  `deploy/mineru/Containerfile`.
-- The models (about 1.4 GB) are downloaded on first use into the volume
-  `laboro-mineru-models`; Qdrant's data lives in `laboro-qdrant-data`.
-  `services-down` never deletes either volume.
-- `services-up` refuses to replace a running pod. To change the tier, run
-  `services-down` first.
-- Ports, the pod name and the volume names are `justfile` variables, so a
-  second pod can run next to the first, for example
-  `just SERVICES_POD=laboro-test QDRANT_PORT=7333 QDRANT_GRPC_PORT=7334 MINERU_PORT=8001 services-up flash`.
+    ```bash
+    just services-up            # tier: flash | basic | standard (default) | advanced | none
+    just services-ready         # wait for Qdrant /readyz, MinerU /v1/health and the translation server
+    just services-logs mineru   # follow one container's logs (qdrant | mineru | translator; default all)
+    just services-down          # remove the pod; the volumes are kept
+    ```
 
-!!! warning "Memory in the Podman machine"
+    - The first `services-up` builds the MinerU image (`just mineru-image`, about
+      1 GB). MinerU publishes no CPU image, so it is built from
+      `deploy/mineru/Containerfile`.
+    - The models (about 1.4 GB) are downloaded on first use into the volume
+      `laboro-mineru-models`; Qdrant's data lives in `laboro-qdrant-data`.
+      `services-down` never deletes either volume.
+    - `services-up` refuses to replace a running pod. To change the tier, run
+      `services-down` first.
+    - Ports, the pod name and the volume names are `justfile` variables, so a
+      second pod can run next to the first, for example
+      `just SERVICES_POD=laboro-test QDRANT_PORT=7333 QDRANT_GRPC_PORT=7334 MINERU_PORT=8001 services-up flash`.
 
-    The `standard` and `advanced` tiers load a 1.2B vision-language model
-    through llama.cpp, which does not fit a Podman machine with 2 GB of memory.
-    Give the machine more (`podman machine set --memory`, the machine must be
-    stopped) or choose `flash` or `basic`.
+    !!! warning "Memory in the Podman machine"
 
-### With the Apple GPU (macOS)
+        The `standard` and `advanced` tiers load a 1.2B vision-language model
+        through llama.cpp, which does not fit a Podman machine with 2 GB of memory.
+        Give the machine more (`podman machine set --memory`, the machine must be
+        stopped) or choose `flash` or `basic`.
 
-A container on macOS cannot use the Apple GPU, so the containerised MinerU runs
-on CPU. For GPU speed, run Qdrant alone in the pod and MinerU natively:
+=== "Apple GPU (macOS)"
 
-```bash
-just services-up none        # Qdrant and the translation server, no MinerU
-just mineru-serve standard   # MinerU in the foreground on 127.0.0.1:8000 (needs uv)
-```
+    A container on macOS cannot use the Apple GPU, so the containerised MinerU runs
+    on CPU. For GPU speed, run Qdrant alone in the pod and MinerU natively:
 
-`mineru-serve` runs the pinned server through
-[`uvx`](https://docs.astral.sh/uv/); the first start downloads Python, MinerU
-and its models. `just mineru-ready` checks either server's health endpoint.
-`mineru-serve` and `services-up` take a second argument, the number of
-documents MinerU parses at once (its `--concurrency`, default 1), for example
-`just mineru-serve standard 2`; see [Concurrency](indexing.md#concurrency).
+    ```bash
+    just services-up none        # Qdrant and the translation server, no MinerU
+    just mineru-serve standard   # MinerU in the foreground on 127.0.0.1:8000 (needs uv)
+    ```
 
-On Linux with an NVIDIA GPU, build the image with `just mineru-image '[torch]'`
-and pass the GPU through with `MINERU_PODMAN_ARGS` (see the `justfile`).
+    `mineru-serve` runs the pinned server through
+    [`uvx`](https://docs.astral.sh/uv/); the first start downloads Python, MinerU
+    and its models. `just mineru-ready` checks either server's health endpoint.
+    `mineru-serve` and `services-up` take a second argument, the number of
+    documents MinerU parses at once (its `--concurrency`, default 1), for example
+    `just mineru-serve standard 2`; see [Concurrency](indexing.md#concurrency).
 
-#### The translation server image
+    On Linux with an NVIDIA GPU, build the image with `just mineru-image '[torch]'`
+    and pass the GPU through with `MINERU_PODMAN_ARGS` (see the `justfile`).
+
+=== "Without the repository"
+
+    The recipes are conveniences; any Qdrant and MinerU will do. The equivalent
+    commands are:
+
+    ```bash
+    podman run -d --name qdrant -p 127.0.0.1:6333:6333 -p 127.0.0.1:6334:6334 \
+      -v laboro-qdrant-data:/qdrant/storage docker.io/qdrant/qdrant:v1.20.3
+    uvx --python 3.12 --from "mineru==4.4.6" mineru-api --host 127.0.0.1 --port 8000 --tier standard
+    podman run -d --name translation-server -p 127.0.0.1:1969:1969 docker.io/zotero/translation-server:2.0.6
+    # or, on amd64 or for newer translators, from a checkout: podman build -t laboro-translator \
+    #   --build-arg TRANSLATION_SERVER_REF=<commit> deploy/translator
+    ```
+
+    The translation server is needed only for [adding and enriching items](items.md).
+
+### The translation server image
 
 On arm64 hosts (Apple Silicon, arm64 Linux) the pod runs upstream's prebuilt
 translation server image (`zotero/translation-server` 2.0.6) by default. It is
@@ -154,22 +172,6 @@ then starts offline and runs exactly the commits it was built from (the build
 prints them). Rerun `just translator-image master` to pick up newer
 translators, then `just services-down && LABORO_TRANSLATOR_FROM=source just
 services-up`.
-
-### Without the repository
-
-The recipes are conveniences; any Qdrant and MinerU will do. The equivalent
-commands are:
-
-```bash
-podman run -d --name qdrant -p 127.0.0.1:6333:6333 -p 127.0.0.1:6334:6334 \
-  -v laboro-qdrant-data:/qdrant/storage docker.io/qdrant/qdrant:v1.20.3
-uvx --python 3.12 --from "mineru==4.4.6" mineru-api --host 127.0.0.1 --port 8000 --tier standard
-podman run -d --name translation-server -p 127.0.0.1:1969:1969 docker.io/zotero/translation-server:2.0.6
-# or, on amd64 or for newer translators, from a checkout: podman build -t laboro-translator \
-#   --build-arg TRANSLATION_SERVER_REF=<commit> deploy/translator
-```
-
-The translation server is needed only for [adding and enriching items](items.md).
 
 ### The MinerU tier
 

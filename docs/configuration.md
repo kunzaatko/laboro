@@ -124,67 +124,81 @@ server entry (see [MCP clients](mcp-clients.md)).
 
 ## Embedding endpoints, vectors and indexes
 
-Three kinds of named tables describe what is indexed. Names use lowercase
-letters, digits, `-` and `_`.
+Three kinds of named tables describe what is indexed; [How it fits
+together](concepts.md) shows how they connect. Names use lowercase letters,
+digits, `-` and `_`.
 
-- **`[embeddings.NAME]`** is an embedding endpoint: `api` (`openai`, any
-  OpenAI-compatible `/embeddings`), `base_url` (default Ollama's
-  `http://localhost:11434/v1`), `model`, `dimensions` (required: the vector
-  size, sent to the endpoint, which must return vectors of that size),
-  `batch_size`,
-  `concurrency` (requests in flight to this endpoint), `query_prefix`,
-  `document_prefix`, `api_key_env`, `image` (`true` when the endpoint also
-  embeds images, for `type = "image"` vectors; default `false`),
-  `max_image_pixels` (the most image pixels one request may carry, for
-  providers with a size limit: image batches close before they pass it, and
-  an image with more pixels alone gets no image vector and the run notes it;
-  JPEG, PNG, WebP and GIF; default none),
-  `max_input_tokens` (a chunk text over it, estimated at 2 characters per
-  token, leaves out element descriptions, then its context note; default
-  none) and
-  `price = { input = …, image = … }` (per million text and image tokens; see
-  [Costs](indexing.md#costs)). Several vectors can share one endpoint; each
-  endpoint has one request limit, however many vectors and indexes use it.
-- **`[vectors.NAME]`** is one named vector of a point: what text is embedded and
-  how.
-    - `type = "dense"` embeds the text with `embedding = "NAME"` (an
-      `[embeddings.NAME]`); `type = "bm25"` has Qdrant compute a BM25 sparse
-      vector from the text, with `language` (a lowercase Snowball language,
-      default `english`, or `"none"` for no stemming and no stopwords) and
-      `stopwords` (extra words to ignore; the default is a list of LaTeX markup
-      commands such as `mathbf` and `left`). `type = "image"` (with
-      `level = "figure"` and an `embedding` whose endpoint has `image = true`)
-      embeds each figure's image from the MinerU result; the query is embedded
-      as text by the same endpoint. It takes no text keys.
-    - `level = "chunk"` composes the text from a chunk: `context` lists the
-      lines put before the chunk text (`title`, `abstract`, `headings`,
-      `enrichment`, `element_descriptions`, `references`, always in this order;
-      default none), and `blocks` keeps only these MinerU block types of the
-      chunk (default all kept types). `element_descriptions` adds one line per
-      described equation, figure and table of the chunk (enrichment targets
-      `equations`, `figures` and `tables`).
-    - `level = "equation"`, `"figure"` or `"table"` gives one point per run of
-      consecutive display equations, figure (MinerU `image` and `chart`
-      blocks, panels joined with their labelled caption) or table of a PDF,
-      linked to the chunk that holds it: `parts` lists what of the element is
-      embedded, in the given order (`content`: the LaTeX, the captions, or the
-      table with its caption; `description`: its LLM description from the
-      enrichment target of its kind; default `["content", "description"]`), and
-      `context` the lines before it (`title`, `abstract`, `headings`, and
-      `preceding`, the sentence before the element in its section, at most 300
-      characters; default none). A dense equation vector must include
-      `description`, since LaTeX alone embeds poorly; a BM25 vector may index
-      the LaTeX alone. An element without text (an image-only equation, a
-      figure without a caption) gets no point. A profile that searches element
-      vectors returns their chunks (see
-      [Search](search.md#equations-figures-and-tables)).
-    - `level = "document"` gives one point per Zotero item, composed from
-      `fields`: Zotero fields of the item (default `title` and `abstractNote`),
-      plus `creators`, `year` and `tags`.
-- **`[indexes.NAME]`** is one Qdrant collection: `collection` (its name, unique
-  across indexes) and `vectors`, the vectors every point of it carries (those of
-  the point's level). `chunking` overrides `[chunking]` keys for this index, for
-  example `chunking = { target_chars = 1000 }`.
+### `[embeddings.NAME]`
+
+An embedding endpoint. Several vectors can share one; it has one request limit,
+however many vectors and indexes use it.
+
+| Key | Meaning |
+|---|---|
+| `api` | `openai`: any OpenAI-compatible `/embeddings`. |
+| `base_url` | Default Ollama's `http://localhost:11434/v1`. |
+| `model` | The model name, or `{ id, cache_as }` (see [What re-indexes](#what-re-indexes)). |
+| `dimensions` | Required. The vector size, sent to the endpoint, which must return vectors of that size. |
+| `batch_size`, `concurrency` | Texts per request; requests in flight to this endpoint. |
+| `query_prefix`, `document_prefix` | Put before queries and documents. |
+| `api_key_env` | The environment variable holding the key. |
+| `image` | `true` when the endpoint also embeds images, for `type = "image"` vectors. Default `false`. |
+| `max_image_pixels` | The most image pixels one request may carry, for providers with a limit. Batches close before they pass it; an image over it alone gets no image vector, and the run notes it. JPEG, PNG, WebP and GIF. Default none. |
+| `max_input_tokens` | A chunk text over it (estimated at 2 characters per token) leaves out element descriptions, then its context note. Default none. |
+| `price` | `{ input, image }` per million text and image tokens; see [Costs](indexing.md#costs). |
+
+### `[vectors.NAME]`
+
+One named vector of a point: what is embedded and how.
+
+| Key | Meaning |
+|---|---|
+| `type` | `dense`: embedded with `embedding`. `bm25`: a sparse vector Qdrant computes from the text. `image`: each figure's image from the MinerU result, with `level = "figure"` and an endpoint with `image = true`; the query is embedded as text by the same endpoint, and it takes no text keys. |
+| `embedding` | `dense` and `image`: an `[embeddings.NAME]`. |
+| `level` | `chunk`, `document`, or `equation`, `figure`, `table` (below). |
+| `language` | `bm25`: a lowercase Snowball language (default `english`), or `"none"` for no stemming and no stopwords. |
+| `stopwords` | `bm25`: extra words to ignore. Default: LaTeX markup commands such as `mathbf` and `left`. |
+
+By level:
+
+- **`chunk`:**
+  - `context` lists the lines put before the chunk text: `title`, `abstract`,
+    `headings`, `enrichment`, `element_descriptions`, `references`, always in
+    this order. Default none.
+  - `element_descriptions` adds one line per described equation, figure and
+    table of the chunk, from the enrichment targets `equations`, `figures` and
+    `tables`.
+  - `blocks` keeps only these MinerU block types of the chunk. Default: all kept
+    types.
+- **`equation`, `figure`, `table`:** one point per run of consecutive display
+  equations, figure (MinerU `image` and `chart` blocks, panels joined with
+  their labelled caption) or table of a PDF, linked to the chunk that holds it.
+  - `parts` lists what is embedded, in order. `content` is the LaTeX, the
+    captions, or the table with its caption; `description` is its LLM
+    description from the enrichment target of its kind. Default
+    `["content", "description"]`.
+  - `context` lists the lines before it: `title`, `abstract`, `headings`, and
+    `preceding`, the sentence before the element in its section (at most 300
+    characters). Default none.
+  - A dense equation vector must include `description`, since LaTeX alone
+    embeds poorly; a BM25 vector may index the LaTeX alone.
+  - An element without text (an image-only equation, a figure without a
+    caption) gets no point.
+  - A profile that searches element vectors returns their chunks (see
+    [Search](search.md#equations-figures-and-tables)).
+- **`document`:** one point per Zotero item, composed from `fields`: Zotero
+  fields of the item (default `title` and `abstractNote`), plus `creators`,
+  `year` and `tags`.
+
+### `[indexes.NAME]`
+
+One Qdrant collection.
+
+| Key | Meaning |
+|---|---|
+| `collection` | Its name, unique across indexes. |
+| `vectors` | The vectors its points carry; each point gets those of its level. |
+| `chunking` | Overrides `[chunking]` keys for this index, e.g. `{ target_chars = 1000 }`. |
 
 !!! note "Hosted endpoints see your papers"
     An embedding endpoint, chat model or reranker on a provider's server

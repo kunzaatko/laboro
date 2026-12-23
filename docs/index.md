@@ -29,21 +29,23 @@ sentence that defines their symbols, and keyword search matches notation such as
 ## The pipeline at a glance
 
 ```mermaid
-flowchart LR
-    zotero["Zotero<br/>(local API, web fallback)"]
-    mineru["MinerU API server"]
-    cache["result cache"]
-    chunk["parse + chunk"]
-    enrich["enrich<br/>(optional chat model)"]
-    embed["embed per vector<br/>(OpenAI-compatible, cached)"]
-    qdrant[("Qdrant")]
-    client["MCP client"]
-    search["zotero_semantic_search<br/>retrieval profiles"]
-
-    zotero -- "PDF attachments + item data" --> mineru
-    mineru --> cache --> chunk --> enrich --> embed --> qdrant
-    client --> search --> qdrant
+flowchart TB
+    subgraph idx ["laboro index sync"]
+        direction TB
+        zotero["Zotero<br/>PDFs + item data"] --> mineru["MinerU<br/>parse (cached)"]
+        mineru --> chunk["chunk + enrich<br/>(cached)"]
+        chunk --> embed["embed per vector<br/>(cached)"]
+    end
+    embed --> qdrant[("Qdrant")]
+    subgraph srch ["zotero_semantic_search"]
+        direction TB
+        client["MCP client"] --> profile["retrieval profile"]
+    end
+    profile --> qdrant
 ```
+
+[How indexing and search fit together](concepts.md) explains each step and the
+configuration behind it.
 
 Qdrant is the only index state; there is no local database. Every point carries
 a fingerprint of what produced it, so an interrupted `index sync` is simply run
@@ -62,6 +64,15 @@ so each PDF is parsed once and each text embedded once.
     Install Laboro, start Qdrant and MinerU, and index your first collection.
 
     [:octicons-arrow-right-24: Getting started](getting-started.md)
+
+-   **How it fits together**
+
+    ---
+
+    Endpoints, vectors, indexes and profiles; how a paper becomes points and a
+    query becomes hits.
+
+    [:octicons-arrow-right-24: How it fits together](concepts.md)
 
 -   **Configuration**
 
