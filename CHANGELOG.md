@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.24.0](https://github.com/kunzaatko/laboro/compare/v0.23.0...v0.24.0) - 2026-12-23
+
+### Features
+- *(progress)* Show how long a finished stage took by [@kunzaatko](https://github.com/kunzaatko)
+
+### Bug Fixes
+- *(sync)* One row layout and re-index reasons by [@kunzaatko](https://github.com/kunzaatko)
+
+### Refactoring
+- Share Zotero test fixtures, file upload and add/remove merge by [@kunzaatko](https://github.com/kunzaatko)
+
+### Documentation
+- VHS recordings of the main commands by [@kunzaatko](https://github.com/kunzaatko)
+- Setup overview page, narrow diagrams, key tables and tabs by [@kunzaatko](https://github.com/kunzaatko)
+
 ## [0.23.0](https://github.com/kunzaatko/laboro/compare/v0.22.1...v0.23.0) - 2026-12-22
 
 ### Features
