@@ -1,0 +1,50 @@
+/* The banner's red as the theme colour. */
+[data-md-color-primary="red"] {
+  --md-primary-fg-color: #b50305;
+  --md-primary-fg-color--light: #d23a3c;
+  --md-primary-fg-color--dark: #8f0204;
+}
+
+[data-md-color-accent="red"] {
+  --md-accent-fg-color: #d0101a;
+  --md-accent-fg-color--transparent: #d0101a1a;
+}
+
+/* Links stay readable on the dark background. */
+[data-md-color-scheme="slate"][data-md-color-primary="red"] {
+  --md-typeset-a-color: #f0575a;
+}
+
+/* The recordings span the content width, as the banner does: the same corner
+   radius relative to that width (44 px of the banner's 1600). */
+.md-content__inner {
+  container-type: inline-size;
+}
+
+.md-typeset img.demo {
+  border-radius: 2.75cqi;
+}
+
+/* Mermaid diagrams: red boxes with white text, as on the banner, in the middle. */
+.md-typeset .mermaid {
+  --md-mermaid-node-bg-color: #b50305;
+  --md-mermaid-node-fg-color: #ffffff;
+  --md-mermaid-label-fg-color: #ffffff;
+  --md-mermaid-edge-color: var(--md-default-fg-color--light);
+  /* Subgraphs: the banner's darker red. */
+  --md-default-fg-color--lightest: #8f0204;
+  --md-default-fg-color--lighter: #8f0204;
+  display: flex;
+  justify-content: center;
+  text-align: center;
+}
+
+/* Tables span the content width. */
+.md-typeset__table {
+  width: 100%;
+}
+
+.md-typeset__table table:not([class]) {
+  display: table;
+  width: 100%;
+}

@@ -23,7 +23,6 @@ use crate::text::safe_text;
 pub(crate) const DEFAULT_LIMIT: u64 = 20;
 
 /// Query text longer than this is shortened in the table.
-const TABLE_TEXT_CHARS: usize = 60;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum EvalError {
@@ -577,8 +576,8 @@ fn spend(report: &Report, prices: &PriceBook) -> (u64, Option<u64>, u64, Option<
 
 /// One table for the reports side by side: a row per query with each profile's rank, then a row
 /// per metric with each profile's value, ending with what each profile's searches spent. The
-/// reports cover the same queries.
-pub(crate) fn table(reports: &[Report], prices: &PriceBook) -> String {
+/// reports cover the same queries. With the terminal's `columns`, the query texts are shortened to fit.
+pub(crate) fn table(reports: &[Report], prices: &PriceBook, columns: Option<usize>) -> String {
     let mut out = String::new();
     let Some(first) = reports.first() else {
         return out;
@@ -593,6 +592,8 @@ pub(crate) fn table(reports: &[Report], prices: &PriceBook) -> String {
         .unwrap_or(0)
         .max(8);
     let header: String = reports.iter().map(|report| format!("  {:>width$}", safe_text(&report.profile))).collect();
+    // The columns before the query: `#`, kind and the ranks.
+    let room = columns.map(|columns| columns.saturating_sub(3 + 2 + 12 + header.chars().count() + 2).max(20));
     let _ = writeln!(out, "{:>3}  {:<12}{header}  query", "#", "kind");
     for (position, result) in first.queries.iter().enumerate() {
         let ranks: String = reports
@@ -609,12 +610,12 @@ pub(crate) fn table(reports: &[Report], prices: &PriceBook) -> String {
                 format!("  {cell:>width$}")
             })
             .collect();
-        let mut text: String = safe_text(&result.text).chars().take(TABLE_TEXT_CHARS).collect();
-        if result.text.chars().count() > TABLE_TEXT_CHARS {
-            text.push_str("...");
-        }
+        let mut text = safe_text(&result.text);
         if !result.answer {
             text.insert_str(0, "[no answer] ");
+        }
+        if let Some(room) = room {
+            text = console::truncate_str(&text, room, "…").into_owned();
         }
         let _ = writeln!(
             out,
@@ -914,7 +915,7 @@ mod tests {
                 found_at_10: 0.5
             })
         );
-        let table = table(std::slice::from_ref(&report), &PriceBook::default());
+        let table = table(std::slice::from_ref(&report), &PriceBook::default(), None);
         assert!(table.lines().any(|line| line.split_whitespace().eq(["element@10", "(2)", "0.500"])), "{table}");
         assert_eq!(summarize(vec![result(1, None, Some(1))], "p", 20).element, None);
     }
@@ -1019,7 +1020,7 @@ mod tests {
         assert!((report.ndcg_at_10 - 39.0 / 40.0).abs() < 1e-12, "{}", report.ndcg_at_10);
         assert_eq!(report.by_kind["concept"].queries, 39);
 
-        let table = table(std::slice::from_ref(&report), &PriceBook::default());
+        let table = table(std::slice::from_ref(&report), &PriceBook::default(), None);
         assert!(table.contains(" 40                   empty  query 40"), "{table}");
         assert!(table.contains(" 43                       -  [no answer] query 43"), "{table}");
         assert!(table.contains("queries=43 limit=20 unanswerable=3"), "{table}");
@@ -1097,6 +1098,19 @@ mod tests {
     }
 
     #[test]
+    fn query_texts_fit_the_terminal() {
+        let mut long = result(1, Some("concept"), Some(1));
+        long.text = "Why are the dot products scaled before the softmax in attention?".into();
+        let report = summarize(vec![long], "hybrid", 20);
+        let fitted = table(std::slice::from_ref(&report), &PriceBook::default(), Some(60));
+        let row = fitted.lines().find(|line| line.starts_with("  1 ")).expect("query row");
+        assert_eq!(console::measure_text_width(row), 60, "{row}");
+        assert!(row.ends_with('…'), "{row}");
+        let piped = table(&[report], &PriceBook::default(), None);
+        assert!(piped.contains("in attention?"), "{piped}");
+    }
+
+    #[test]
     fn reports_render_side_by_side_and_as_json() {
         let dense = summarize(vec![result(1, Some("notation"), Some(2)), result(2, None, None)], "dense", 20);
         let mut hybrid = summarize(vec![result(1, Some("notation"), Some(1)), result(2, None, Some(7))], "hybrid", 20);
@@ -1118,7 +1132,7 @@ mod tests {
             hybrid.spent.record(key(Kind::Rerank, "bge"), &crate::semantic::usage::Tally::of(Kind::Rerank, &tokens));
         }
         let prices = PriceBook::default();
-        let table = table(&[dense.clone(), hybrid], &prices);
+        let table = table(&[dense.clone(), hybrid], &prices, None);
         assert!(table.contains("  #  kind             dense    hybrid  query"), "{table}");
         assert!(table.contains("  1  notation             2         1  query 1"), "{table}");
         assert!(table.contains("  2                       -         7  query 2"), "{table}");

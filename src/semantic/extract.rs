@@ -258,26 +258,33 @@ pub(crate) struct TargetOutcome {
     #[serde(rename = "status")]
     pub(crate) kind: OutcomeKind,
     pub(crate) message: String,
+    /// How long an extraction took; only on the row.
+    #[serde(skip)]
+    pub(crate) elapsed: Option<std::time::Duration>,
 }
 
 impl TargetOutcome {
-    /// The result row: no secrets and no local paths.
+    /// The result row, in the columns of `index sync`'s rows: no secrets and no local paths.
     pub(crate) fn row(&self) -> Row {
-        let (change, head) = match self.kind {
-            OutcomeKind::Extracted => (Change::Add, "extracted"),
-            OutcomeKind::Cached => (Change::Same, "cached"),
-            OutcomeKind::Skipped => (Change::Same, "skipped"),
-            OutcomeKind::Failed => (Change::Fail, "failed"),
+        let message = safe_text(&self.message);
+        let (change, action, detail) = match self.kind {
+            OutcomeKind::Extracted => (Change::Add, "extract", message),
+            OutcomeKind::Cached => (Change::Same, "cached", String::new()),
+            OutcomeKind::Skipped => (Change::Same, "skip", message),
+            OutcomeKind::Failed => (Change::Fail, "extract", format!("FAILED: {message}")),
         };
+        let key = (!self.attachment_key.is_empty()).then(|| format!("[{}]", self.attachment_key));
+        let elapsed = self.elapsed.map(|elapsed| format!("({})", crate::format::duration(elapsed)));
         Row {
             change,
-            head: head.to_owned(),
-            title: self.title.as_deref().map(safe_text),
-            tail: if self.attachment_key.is_empty() {
-                safe_text(&self.message)
-            } else {
-                format!("[{}/{}] {}", self.parent_key, self.attachment_key, safe_text(&self.message))
-            },
+            head: format!("{action:<15}"),
+            title: Some(self.title.as_deref().map_or_else(|| "(untitled)".to_owned(), safe_text)),
+            tail: [key, Some(detail), elapsed]
+                .into_iter()
+                .flatten()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" "),
         }
     }
 
@@ -289,6 +296,7 @@ impl TargetOutcome {
             title: row.parent_title.clone().or_else(|| row.selector.clone()),
             kind,
             message: message.into(),
+            elapsed: None,
         }
     }
 }
@@ -670,7 +678,7 @@ impl ExtractService {
                 }
                 (TargetStatus::Excluded, _) => TargetOutcome::new(row, OutcomeKind::Skipped, "excluded"),
                 (TargetStatus::Unavailable(reason), _) => TargetOutcome::new(row, OutcomeKind::Failed, reason),
-                (TargetStatus::Cached, _) => TargetOutcome::new(row, OutcomeKind::Cached, "valid extraction exists"),
+                (TargetStatus::Cached, _) => TargetOutcome::new(row, OutcomeKind::Cached, "already extracted"),
                 (TargetStatus::NeedsExtraction(_), None) => TargetOutcome::new(row, OutcomeKind::Failed, "unplanned"),
             };
             progress.row(&outcome.row());
@@ -703,15 +711,13 @@ impl ExtractService {
                     None => TargetOutcome::new(row, OutcomeKind::Failed, "unplanned"),
                     Some(prepared) => {
                         progress.started(id, &row.label());
+                        let started = std::time::Instant::now();
                         match self.extract_one(id, prepared, pages, cancel, progress).await {
-                            Ok(chunks) => TargetOutcome::new(
-                                row,
-                                OutcomeKind::Extracted,
-                                format!("extraction cached ({chunks} chunks)"),
-                            ),
-                            Err(error) => {
-                                TargetOutcome::new(row, OutcomeKind::Failed, format!("extraction failed: {error}"))
-                            }
+                            Ok(chunks) => TargetOutcome {
+                                elapsed: Some(started.elapsed()),
+                                ..TargetOutcome::new(row, OutcomeKind::Extracted, format!("{chunks} chunks"))
+                            },
+                            Err(error) => TargetOutcome::new(row, OutcomeKind::Failed, error.to_string()),
                         }
                     }
                 };
@@ -867,11 +873,16 @@ mod tests {
         let mut row = TargetRow::new("PARENT01".into(), "ATTACH01".into());
         row.parent_title = Some("A\nTitle".into());
         assert_eq!(row.label(), "A Title [ATTACH01]");
-        let outcome = TargetOutcome::new(&row, OutcomeKind::Failed, "extraction failed: boom\nbad");
-        assert_eq!(outcome.row().to_string(), "! failed A Title [PARENT01/ATTACH01] extraction failed: boom bad");
+        let outcome = TargetOutcome::new(&row, OutcomeKind::Failed, "boom\nbad");
+        assert_eq!(outcome.row().to_string(), "! extract         A Title [ATTACH01] FAILED: boom bad");
+        let extracted = TargetOutcome {
+            elapsed: Some(std::time::Duration::from_millis(4800)),
+            ..TargetOutcome::new(&row, OutcomeKind::Extracted, "76 chunks")
+        };
+        assert_eq!(extracted.row().to_string(), "+ extract         A Title [ATTACH01] 76 chunks (4.8s)");
         let cached =
             TargetOutcome::new(&TargetRow::new("PARENT01".into(), "ATTACH01".into()), OutcomeKind::Cached, "ok");
-        assert_eq!(cached.row().to_string(), "= cached [PARENT01/ATTACH01] ok");
+        assert_eq!(cached.row().to_string(), "= cached          (untitled) [ATTACH01]");
     }
 
     #[test]

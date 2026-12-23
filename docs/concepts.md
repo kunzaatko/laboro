@@ -8,13 +8,22 @@ The configuration names five kinds of objects. Each one builds on the one
 before it:
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
 flowchart TB
-    emb["[embeddings.*]<br/>endpoints"] --> vec["[vectors.*]<br/>what is embedded"]
-    vec --> idx["[indexes.*]<br/>one Qdrant collection"]
-    idx --> ret["[retrieval.*]<br/>profiles"]
-    ret --> use["zotero_semantic_search<br/>laboro index search"]
-    rr["[rerankers.*]"] -.-> ret
-    mod["[models.*] + [enrichment.*]"] -.-> vec
+    emb("<code>[embeddings.*]</code><br/><i>endpoints</i>") --> vec("<code>[vectors.*]</code><br/><i>what is embedded</i>")
+    vec --> idx("<code>[indexes.*]</code><br/><i>one Qdrant collection</i>")
+    idx --> ret("<code>[retrieval.*]</code><br/><i>profiles</i>")
+    ret --> use("<code>zotero_semantic_search</code><br/><code>laboro index search</code>")
+    rr("<code>[rerankers.*]</code>") -.-> ret
+    mod("<code>[models.*]</code> + <code>[enrichment.*]</code>") -.-> vec
+    click emb href "../configuration/#embeddingsname"
+    click vec href "../configuration/#vectorsname"
+    click idx href "../configuration/#indexesname"
+    click ret href "../search/#retrieval-profiles"
+    click use href "../search/#zotero_semantic_search"
+    click rr href "../search/#rerank"
+    click mod href "../chunking/#enrichment"
+    classDef default rx:14,ry:14
 ```
 
 - An **embedding endpoint** turns text (or images) into vectors.
@@ -30,13 +39,21 @@ flowchart TB
 ## A paper becomes points
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
 flowchart TB
-    pdf["PDF"] --> blocks["MinerU blocks<br/>text, equations, figures, tables"]
-    blocks --> chunks["chunks<br/>by section"]
-    blocks --> elems["elements<br/>equation, figure, table"]
-    item["Zotero item"] --> doc["document point<br/>vector: paper"]
-    chunks --> cp["chunk points<br/>vectors: body, keywords"]
-    elems --> ep["element points<br/>linked to their chunk"]
+    pdf("<b>PDF</b>") --> blocks("<b>MinerU blocks</b><br/><i>text, equations, figures, tables</i>")
+    blocks --> chunks("<b>chunks</b><br/><i>by section</i>")
+    blocks --> elems("<b>elements</b><br/><i>equation, figure, table</i>")
+    item("<b>Zotero item</b>") --> doc("<b>document point</b><br/>vector <code>paper</code>")
+    chunks --> cp("<b>chunk points</b><br/>vectors <code>body</code>, <code>keywords</code>")
+    elems --> ep("<b>element points</b><br/><i>linked to their chunk</i>")
+    click blocks href "../chunking/#how-documents-are-chunked"
+    click chunks href "../chunking/#sizes"
+    click elems href "../chunking/#equations-figures-and-tables"
+    click doc href "../chunking/#what-is-embedded"
+    click cp href "../chunking/#what-is-embedded"
+    click ep href "../search/#equations-figures-and-tables"
+    classDef default rx:14,ry:14
 ```
 
 - **Chunk points:** chunks of about `target_chars`, cut along sections. A chunk
@@ -55,14 +72,27 @@ metadata that [search filters](search.md#filters) and citations use.
 ## A query
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
 flowchart TB
-    q["query"] --> pf["prefetch<br/>one search per vector"]
-    q -.-> docs["documents (optional)<br/>best papers first"]
-    docs -.-> pf
-    pf --> fuse["fusion<br/>rrf or dbsf"]
-    fuse --> rr["rerank (optional)"]
-    rr --> th["min_relevance<br/>(optional)"]
-    th --> hits["hits<br/>passages or papers"]
+    subgraph find [" "]
+        direction LR
+        q("<b>query</b>") -.-> docs("<b>documents</b><br/><i>optional</i>") -.-> pf("<b>prefetch</b><br/><i>one search<br/>per vector</i>")
+        q --> pf
+    end
+    subgraph rank [" "]
+        direction RL
+        fuse("<b>fusion</b><br/><code>rrf</code> or <code>dbsf</code>") --> rr("<b>rerank</b><br/><i>optional</i>") --> th("<code>min_relevance</code><br/><i>optional</i>") --> hits("<b>hits</b>")
+    end
+    find --> rank
+    click docs href "../search/#two-step-search"
+    click pf href "../search/#retrieval-profiles"
+    click fuse href "../search/#fusion"
+    click rr href "../search/#rerank"
+    click th href "../search/#relevance-threshold"
+    click hits href "../search/#hits"
+    classDef default rx:14,ry:14
+    style find fill:none,stroke:none
+    style rank fill:none,stroke:none
 ```
 
 1. **Prefetch:** each listed vector returns up to `candidates` points. A dense

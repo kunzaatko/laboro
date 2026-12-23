@@ -366,7 +366,9 @@ lists filter values (`laboro://search/facets/{field}`); see
 
 ## `laboro index search`
 
-![laboro index search with a local reranker](assets/demo/search.gif){ loading=lazy }
+![laboro index search with a local reranker](assets/demo/search.gif){ .demo loading=lazy }
+
+*The costs shown come from made-up prices: these models run locally, for free. Yours depend on your providers.*
 
 `index search` runs one query from the command line, through the same path as
 the MCP tool, and prints a block per hit, then what the search spent, or with `--json`

@@ -850,15 +850,6 @@ impl Reporter {
         }
     }
 
-    /// Runs `write` (which prints to stdout or stderr) with the display hidden.
-    pub(crate) fn suspend<R>(&self, write: impl FnOnce() -> R) -> R {
-        let multi = lock(&self.live).as_ref().map(|live| live.multi.clone());
-        match multi {
-            Some(multi) => multi.suspend(write),
-            None => write(),
-        }
-    }
-
     /// Sets the planning spinner's text (what the command is doing). Once every planned target
     /// has finished, the spinner replaces the bars again.
     pub(crate) fn message(&self, text: &str) {
