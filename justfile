@@ -28,7 +28,7 @@ QDRANT_GRPC_PORT := "6334"
 
 # Pinned MinerU API server, either in the pod (`services-up`) or native
 # (`mineru-serve`); both listen on MINERU_HOST:MINERU_PORT.
-MINERU_VERSION := "4.4.6"
+MINERU_VERSION := "4.5.0"
 MINERU_HOST := "127.0.0.1"
 MINERU_PORT := "8000"
 MINERU_IMAGE := "localhost/laboro-mineru:" + MINERU_VERSION
