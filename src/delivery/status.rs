@@ -268,7 +268,7 @@ pub(crate) struct Remaining {
 
 /// Scales `amount` (spent on `basis` units) to `units`.
 fn scale(amount: f64, basis: u64, units: u64) -> Option<f64> {
-    (basis > 0).then(|| amount * units as f64 / basis as f64)
+    (basis > 0).then_some(amount * units as f64 / basis as f64)
 }
 
 /// [`scale`], but nothing for no units.

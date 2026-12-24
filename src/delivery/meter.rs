@@ -133,7 +133,7 @@ impl Queue {
     fn rate(&self) -> Option<f64> {
         let units = self.done.saturating_sub(self.reused);
         let span = self.last?.saturating_duration_since(self.since?).as_secs_f64();
-        (units > 0 && span > 0.0).then(|| units as f64 / span)
+        (units > 0 && span > 0.0).then_some(units as f64 / span)
     }
 
     fn began(&mut self, now: Instant) {
@@ -773,7 +773,7 @@ impl Meter {
                 }
             }
             let per_byte = (bytes > 0).then(|| busy(intervals) / bytes as f64);
-            let per_page = (pages > 0).then(|| bytes as f64 / pages as f64);
+            let per_page = (pages > 0).then_some(bytes as f64 / pages as f64);
             (per_byte, per_page)
         };
         let (upload, upload_bytes_per_page) = transfers(|extraction| extraction.upload);
@@ -810,7 +810,7 @@ impl Meter {
         Rates {
             upload,
             upload_bytes_per_page,
-            page: (pages > 0).then(|| busy_time / pages as f64),
+            page: (pages > 0).then_some(busy_time / pages as f64),
             parallel: if busy_time > 0.0 {
                 (took / busy_time).max(1.0)
             } else {
@@ -952,7 +952,7 @@ impl Meter {
             .values()
             .filter(|target| target.runs[at] && target.settled[at])
             .fold((0, 0), |(sum, pages), target| (sum + units(target).0, pages + u64::from(target.pages)));
-        let ratio = (pages > 0).then(|| written as f64 / pages as f64);
+        let ratio = (pages > 0).then_some(written as f64 / pages as f64);
         let (mut to_come, mut waiting, mut waiting_pages) = (0.0, 0u64, 0u64);
         for target in self.unfinished().filter(|target| target.runs[at]) {
             let (queued, done) = units(target);
