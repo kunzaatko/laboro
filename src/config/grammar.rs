@@ -272,6 +272,9 @@ pub(crate) struct EmbeddingRaw {
     /// Images with more pixels get no image vector (a provider's limit).
     #[serde(default)]
     pub(crate) max_image_pixels: Option<u64>,
+    /// Image files with more bytes get no image vector (a provider's limit).
+    #[serde(default)]
+    pub(crate) max_image_bytes: Option<u64>,
     /// A chunk text over it (estimated) leaves out context lines (a provider's limit).
     #[serde(default)]
     pub(crate) max_input_tokens: Option<u64>,

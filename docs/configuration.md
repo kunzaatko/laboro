@@ -144,6 +144,7 @@ however many vectors and indexes use it.
 | `api_key_env` | The environment variable holding the key. |
 | `image` | `true` when the endpoint also embeds images, for `type = "image"` vectors. Default `false`. |
 | `max_image_pixels` | The most image pixels one request may carry, for providers with a limit. Batches close before they pass it; an image over it alone gets no image vector, and the run notes it. JPEG, PNG, WebP and GIF. Default none. |
+| `max_image_bytes` | The same for decoded image bytes, e.g. `20_971_520` for Cohere Embed on OpenRouter. Default none. |
 | `max_input_tokens` | A chunk text over it (estimated at 2 characters per token) leaves out element descriptions, then its context note. Default none. |
 | `price` | `{ input, image }` per million text and image tokens; see [Costs](indexing.md#costs). |
 

@@ -58,6 +58,7 @@ document_prefix = ""
 # dimensions = 1024
 # image = true
 # max_image_pixels = 50_000_000        # per request, all its images together (the provider's limit)
+# max_image_bytes = 20_971_520         # likewise, in decoded image bytes
 # max_input_tokens = 32_768            # longer chunk texts leave out descriptions (the provider's limit)
 # api_key_env = "OPENROUTER_API_KEY"
 # price = { input = 0.08, image = 0.40 }

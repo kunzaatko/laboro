@@ -118,7 +118,11 @@ fn embedding(name: &str, raw: EmbeddingRaw) -> Result<EmbeddingConfig, ConfigErr
     if !(1..=MAX_CONCURRENCY).contains(&raw.concurrency) {
         return Err(invalid(format!("{} must be between 1 and {MAX_CONCURRENCY}", key("concurrency"))));
     }
-    for (name, value) in [("max_image_pixels", raw.max_image_pixels), ("max_input_tokens", raw.max_input_tokens)] {
+    for (name, value) in [
+        ("max_image_pixels", raw.max_image_pixels),
+        ("max_image_bytes", raw.max_image_bytes),
+        ("max_input_tokens", raw.max_input_tokens),
+    ] {
         if value == Some(0) {
             return Err(invalid(format!("{} must be a positive integer", key(name))));
         }
@@ -136,6 +140,7 @@ fn embedding(name: &str, raw: EmbeddingRaw) -> Result<EmbeddingConfig, ConfigErr
         document_prefix: raw.document_prefix,
         image: raw.image,
         max_image_pixels: raw.max_image_pixels,
+        max_image_bytes: raw.max_image_bytes,
         max_input_tokens: raw.max_input_tokens,
         prices: Prices {
             per_million_input_tokens: price(&key("price.input"), raw.price.unwrap_or_default().input)?,

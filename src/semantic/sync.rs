@@ -1140,7 +1140,7 @@ impl Coverage {
             failed,
             no_longer_in_library,
             up_to_date_percent: (pdf_attachments > 0)
-                .then(|| summary.unchanged as f64 * 100.0 / pdf_attachments as f64),
+                .then_some(summary.unchanged as f64 * 100.0 / pdf_attachments as f64),
             documents: None,
         }
     }
@@ -2191,8 +2191,9 @@ impl Composer<'_> {
         text
     }
 
-    /// An image vector's input for `element`, unless its image has more pixels than the endpoint's
-    /// `max_image_pixels`: such an element gets no image vector, and the run notes it.
+    /// An image vector's input for `element`, unless its image is over the endpoint's
+    /// `max_image_pixels` or `max_image_bytes`: such an element gets no image vector, and the run
+    /// notes it.
     fn image_input(
         &self,
         vector: &VectorConfig,
@@ -2200,22 +2201,27 @@ impl Composer<'_> {
         images: &BTreeMap<String, Vec<u8>>,
         target: &TargetContext<'_>,
     ) -> Option<String> {
-        let limit = self.settings.profiles.endpoint(vector).and_then(|endpoint| endpoint.max_image_pixels);
-        let pixels = element.image.as_deref().and_then(|name| images.get(name)).and_then(|bytes| image_pixels(bytes));
-        if let (Some(limit), Some(pixels)) = (limit, pixels)
-            && pixels > limit
-        {
+        let endpoint = self.settings.profiles.endpoint(vector);
+        let image = element.image.as_deref().and_then(|name| images.get(name));
+        let over = endpoint.zip(image).and_then(|(endpoint, bytes)| {
+            let (pixels, size) = (image_pixels(bytes), bytes.len() as u64);
+            match (endpoint.max_image_pixels, pixels) {
+                (Some(limit), Some(pixels)) if pixels > limit => Some(format!(
+                    "{} pixels is over max_image_pixels ({})",
+                    crate::format::count(pixels),
+                    crate::format::count(limit)
+                )),
+                _ => endpoint.max_image_bytes.filter(|&limit| size > limit).map(|limit| {
+                    format!("{} is over max_image_bytes ({})", crate::format::bytes(size), crate::format::bytes(limit))
+                }),
+            }
+        });
+        if let Some(over) = over {
             let kind = format!("{:?}", element.kind).to_lowercase();
             let name = element.labels.first().map_or(kind.clone(), |label| format!("{kind} {label}"));
             self.progress.log(
                 LogLevel::Note,
-                &format!(
-                    "[{}] {name}: image of {} pixels is over max_image_pixels ({}); no {} vector",
-                    target.attachment_key,
-                    crate::format::count(pixels),
-                    crate::format::count(limit),
-                    vector.name
-                ),
+                &format!("[{}] {name}: image of {over}; no {} vector", target.attachment_key, vector.name),
             );
             return None;
         }
@@ -3454,7 +3460,8 @@ mod tests {
             }
             let server = MockServer::start();
             let mut fixture = Fixture::new(&server);
-            fixture.profiles.embeddings.get_mut("e").expect("endpoint").max_image_pixels = Some(100);
+            let endpoint = fixture.profiles.embeddings.get_mut("e").expect("endpoint");
+            (endpoint.max_image_pixels, endpoint.max_image_bytes) = (Some(100), Some(64));
             let vector = VectorConfig {
                 name: "figure-images".into(),
                 kind: VectorKind::Dense {
@@ -3473,6 +3480,7 @@ mod tests {
             let images = BTreeMap::from([
                 ("images/small.png".to_owned(), png(10, 10)),
                 ("images/big.png".to_owned(), png(20, 10)),
+                ("images/heavy.png".to_owned(), [png(2, 2), vec![0; 100]].concat()),
             ]);
             let parsed = document::parse(STRUCTURED).expect("fixture parses");
             let chunks = chunk_document(&parsed, &ChunkingConfig::default());
@@ -3506,9 +3514,10 @@ mod tests {
             };
             assert!(composer.image_input(&vector, &figure("images/small.png"), &images, &target).is_some());
             assert!(composer.image_input(&vector, &figure("images/big.png"), &images, &target).is_none());
+            assert!(composer.image_input(&vector, &figure("images/heavy.png"), &images, &target).is_none());
             let notes = notes.0.into_inner().expect("lock");
-            assert_eq!(notes.len(), 1, "{notes:?}");
-            assert!(notes[0].contains("[ABCD2345] figure 3"), "{notes:?}");
+            assert_eq!(notes.len(), 2, "{notes:?}");
+            assert!(notes.iter().all(|note| note.contains("[ABCD2345] figure 3")), "{notes:?}");
         }
 
         #[tokio::test]

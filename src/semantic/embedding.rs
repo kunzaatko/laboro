@@ -63,6 +63,8 @@ pub(crate) struct EmbeddingConfig {
     pub(crate) image: bool,
     /// Images with more pixels get no image vector.
     pub(crate) max_image_pixels: Option<u64>,
+    /// Image files with more bytes get no image vector.
+    pub(crate) max_image_bytes: Option<u64>,
     /// A chunk text estimated over it leaves out context lines (not a fingerprint input).
     pub(crate) max_input_tokens: Option<u64>,
     /// `price` (reporting only; not a fingerprint or cache input).
@@ -99,6 +101,7 @@ impl EmbeddingConfig {
             document_prefix: String::new(),
             image: false,
             max_image_pixels: None,
+            max_image_bytes: None,
             max_input_tokens: None,
             prices: Prices::default(),
         }
@@ -127,8 +130,8 @@ pub(crate) struct EmbeddingClient {
     model: String,
     dimensions: u32,
     batch_size: usize,
-    /// The most image pixels one request may carry, all its images together.
-    max_image_pixels: Option<u64>,
+    /// The most image pixels and decoded image bytes one request may carry, all its images together.
+    image_limits: [Option<u64>; 2],
     api_key: Option<SecretString>,
     retry: RetryPolicy,
     /// Requests in flight, shared by every attachment.
@@ -169,7 +172,7 @@ impl EmbeddingClient {
             model: config.model.clone(),
             dimensions: config.dimensions,
             batch_size: config.batch_size,
-            max_image_pixels: config.max_image_pixels,
+            image_limits: [config.max_image_pixels, config.max_image_bytes],
             api_key,
             retry: MODEL_RETRY,
             requests: Semaphore::new(config.concurrency.max(1)),
@@ -211,8 +214,12 @@ impl EmbeddingClient {
     ) -> Result<Embedded, EmbeddingError> {
         // The futures are built before the stream so that the stream holds no closure over
         // borrowed batches (which would keep callers' futures from being `Send`).
-        let budget = self.max_image_pixels.filter(|_| images);
-        let requests: Vec<_> = batches(inputs, self.batch_size, budget, data_url_pixels)
+        let limits = if images {
+            self.image_limits
+        } else {
+            [None; 2]
+        };
+        let requests: Vec<_> = batches(inputs, self.batch_size, limits, data_url_sizes)
             .into_iter()
             .map(|batch| self.embed_reported(batch, images, progress))
             .collect();
@@ -348,22 +355,24 @@ impl EmbeddingError {
     }
 }
 
-/// `inputs` in order, in batches of at most `size`; with a `budget`, a batch also closes before
-/// the input that would take its pixels over it (an input alone over it is a batch of its own).
-fn batches(inputs: &[String], size: usize, budget: Option<u64>, pixels: fn(&str) -> u64) -> Vec<&[String]> {
+/// `inputs` in order, in batches of at most `size`; a batch also closes before the input that
+/// would take one of its summed `sizes` (pixels, bytes) over its limit (an input alone over one is
+/// a batch of its own).
+fn batches(inputs: &[String], size: usize, limits: [Option<u64>; 2], sizes: fn(&str) -> [u64; 2]) -> Vec<&[String]> {
     let size = size.max(1);
-    let Some(budget) = budget else {
+    if limits == [None; 2] {
         return inputs.chunks(size).collect();
-    };
+    }
     let mut out = Vec::new();
-    let (mut start, mut total) = (0, 0u64);
+    let (mut start, mut totals) = (0, [0u64; 2]);
     for (index, input) in inputs.iter().enumerate() {
-        let input_pixels = pixels(input);
-        if index > start && (index - start == size || total + input_pixels > budget) {
+        let input_sizes = sizes(input);
+        let over = (0..2).any(|i| limits[i].is_some_and(|limit| totals[i] + input_sizes[i] > limit));
+        if index > start && (index - start == size || over) {
             out.push(&inputs[start..index]);
-            (start, total) = (index, 0);
+            (start, totals) = (index, [0; 2]);
         }
-        total += input_pixels;
+        totals = [totals[0] + input_sizes[0], totals[1] + input_sizes[1]];
     }
     if start < inputs.len() {
         out.push(&inputs[start..]);
@@ -371,13 +380,12 @@ fn batches(inputs: &[String], size: usize, budget: Option<u64>, pixels: fn(&str)
     out
 }
 
-/// The pixels of the image in a base64 data URL; 0 when they cannot be read.
-fn data_url_pixels(url: &str) -> u64 {
+/// The pixels and decoded bytes of the image in a base64 data URL; 0 for what cannot be read.
+fn data_url_sizes(url: &str) -> [u64; 2] {
     use base64::Engine as _;
     url.split_once(";base64,")
         .and_then(|(_, data)| base64::engine::general_purpose::STANDARD.decode(data).ok())
-        .and_then(|bytes| crate::semantic::cache::image_pixels(&bytes))
-        .unwrap_or(0)
+        .map_or([0; 2], |bytes| [crate::semantic::cache::image_pixels(&bytes).unwrap_or(0), bytes.len() as u64])
 }
 
 #[cfg(test)]
@@ -443,13 +451,20 @@ mod tests {
     }
 
     #[test]
-    fn image_batches_close_before_their_pixels_pass_the_budget() {
-        let inputs: Vec<String> = [30, 30, 30, 50, 10, 10, 10, 10].iter().map(u64::to_string).collect();
-        let pixels: fn(&str) -> u64 = |input| input.parse().unwrap_or(0);
-        let sizes = |budget| batches(&inputs, 3, budget, pixels).iter().map(|batch| batch.len()).collect::<Vec<_>>();
-        assert_eq!(sizes(None), [3, 3, 2], "only the batch size without a budget");
-        assert_eq!(sizes(Some(60)), [2, 1, 2, 3], "30+30, 30, 50+10, 10+10+10");
-        assert_eq!(sizes(Some(20)), [1, 1, 1, 1, 2, 2], "an input over the budget goes alone");
+    fn image_batches_close_before_their_pixels_or_bytes_pass_the_limits() {
+        // Each input is "pixels/bytes".
+        let inputs: Vec<String> =
+            ["30/5", "30/5", "30/5", "50/5", "10/40", "10/40", "10/5", "10/5"].iter().map(|s| s.to_string()).collect();
+        let parsed: fn(&str) -> [u64; 2] = |input| {
+            let (pixels, bytes) = input.split_once('/').unwrap_or_default();
+            [pixels.parse().unwrap_or(0), bytes.parse().unwrap_or(0)]
+        };
+        let sizes = |limits| batches(&inputs, 3, limits, parsed).iter().map(|batch| batch.len()).collect::<Vec<_>>();
+        assert_eq!(sizes([None, None]), [3, 3, 2], "only the batch size without limits");
+        assert_eq!(sizes([Some(60), None]), [2, 1, 2, 3], "30+30, 30, 50+10, 10+10+10");
+        assert_eq!(sizes([Some(20), None]), [1, 1, 1, 1, 2, 2], "an input over the limit goes alone");
+        assert_eq!(sizes([None, Some(50)]), [3, 2, 3], "5+5+5, 5+40, 40+5+5");
+        assert_eq!(sizes([Some(60), Some(44)]), [2, 1, 1, 1, 1, 2], "whichever limit closes first");
         let url = format!("data:image/png;base64,{}", {
             use base64::Engine as _;
             let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
@@ -457,7 +472,8 @@ mod tests {
             png.extend(8200u32.to_be_bytes());
             base64::engine::general_purpose::STANDARD.encode(png)
         });
-        assert_eq!((data_url_pixels(&url), data_url_pixels("data:image/png;base64,!")), (57_400_000, 0));
+        assert_eq!(data_url_sizes(&url), [57_400_000, 24]);
+        assert_eq!(data_url_sizes("data:image/png;base64,!"), [0, 0]);
     }
 
     #[tokio::test]
