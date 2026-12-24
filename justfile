@@ -33,6 +33,9 @@ MINERU_HOST := "127.0.0.1"
 MINERU_PORT := "8000"
 MINERU_IMAGE := "localhost/laboro-mineru:" + MINERU_VERSION
 MINERU_VOLUME := "laboro-mineru-models"
+# The server's own per-file limit (`--task-timeout`, default 1 h); kept high so
+# `[mineru].parse_timeout` decides when a parse is too long.
+MINERU_TASK_TIMEOUT := "86400"
 
 # Zotero translation server (metadata lookups by DOI, ISBN, PMID, arXiv ID), in
 # the pod for every tier. TRANSLATOR_FROM (or LABORO_TRANSLATOR_FROM) selects
@@ -357,7 +360,7 @@ docs-gifs:
 [doc("Run the pinned MinerU API server in the foreground (tier: flash|basic|standard|advanced; documents parsed at once)")]
 [group("mineru")]
 mineru-serve tier="standard" concurrency="1":
-    uvx --python 3.12 --from "mineru=={{ MINERU_VERSION }}" mineru-api --host {{ MINERU_HOST }} --port {{ MINERU_PORT }} --tier {{ tier }} --concurrency {{ concurrency }}
+    uvx --python 3.12 --from "mineru=={{ MINERU_VERSION }}" mineru-api --host {{ MINERU_HOST }} --port {{ MINERU_PORT }} --tier {{ tier }} --concurrency {{ concurrency }} --task-timeout {{ MINERU_TASK_TIMEOUT }}
 
 [doc("Check that the local MinerU API server is ready")]
 [group("mineru")]
@@ -476,7 +479,7 @@ services-up tier="standard" concurrency="1":
         exit 1
     end
     if test $tier != none
-        podman run --detach --pod $pod --name $pod-mineru --volume {{ MINERU_VOLUME }}:/mineru {{ MINERU_PODMAN_ARGS }} {{ MINERU_IMAGE }} --host 0.0.0.0 --port 8000 --tier $tier --concurrency {{ concurrency }} >/dev/null
+        podman run --detach --pod $pod --name $pod-mineru --volume {{ MINERU_VOLUME }}:/mineru {{ MINERU_PODMAN_ARGS }} {{ MINERU_IMAGE }} --host 0.0.0.0 --port 8000 --tier $tier --concurrency {{ concurrency }} --task-timeout {{ MINERU_TASK_TIMEOUT }} >/dev/null
         or begin
             podman pod rm --force $pod >/dev/null
             echo "{{ fail }} Could not start MinerU; removed pod $pod." >&2

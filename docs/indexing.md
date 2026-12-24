@@ -242,7 +242,10 @@ queue, and the pages are the count the progress display shows (an estimate from
 the file size when the PDF cannot be read). A parse that runs longer is
 cancelled and the attachment fails. The defaults are generous for a CPU
 server, which parses a text page in about 9 seconds and a scanned page slower;
-lower them on a GPU server to catch a stuck parse sooner.
+lower them on a GPU server to catch a stuck parse sooner. MinerU has its own
+per-file limit, `mineru-api --task-timeout` (default 1 hour), which also stops
+the server's other parses; the `just` recipes set it to a day, so start a
+server of your own with a high value too.
 
 A request to MinerU that gets no answer, or only part of one (a refused or
 dropped connection, a timeout, a response cut off), is sent again after 4
