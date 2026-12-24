@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.25.0](https://github.com/kunzaatko/laboro/compare/v0.24.1...v0.25.0) - 2026-12-24
+
+### Features
+- *(embedding)* Max_image_bytes bounds the decoded image bytes of a request by [@kunzaatko](https://github.com/kunzaatko)
+
+### Bug Fixes
+- *(mineru)* Lift the server's one-hour per-file limit in the recipes and name it when it fires by [@kunzaatko](https://github.com/kunzaatko)
+
+### Build and CI
+- *(mineru)* Update pinned server version to 4.5.0 by [@kunzaatko](https://github.com/kunzaatko)
+
+### Maintenance
+- Use then_some where clippy 1.101 flags lazy evaluation by [@kunzaatko](https://github.com/kunzaatko)
+
 ## [0.24.1](https://github.com/kunzaatko/laboro/compare/v0.24.0...v0.24.1) - 2026-12-23
 
 ### Bug Fixes
