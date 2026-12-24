@@ -84,6 +84,10 @@ pub(crate) enum MineruError {
     },
     #[error("MinerU did not finish parsing within {0:?} (`[mineru].parse_timeout`); the task was cancelled")]
     Timeout(Duration),
+    #[error(
+        "MinerU's own per-file limit stopped the parse; start `mineru-api` with a higher `--task-timeout` (default 1 h)"
+    )]
+    ServerTimeout,
     #[error("MinerU at {url} stopped answering after {attempts} attempts")]
     Gone {
         url: String,
@@ -436,6 +440,9 @@ impl MineruClient {
                 task.files.first().ok_or_else(|| MineruError::Protocol("task status has no files".to_owned()))?;
             tracing::trace!(task_id, status = %file.status, "MinerU poll");
             if let Some(error) = &file.error {
+                if error.code.to_string() == "task_timeout" {
+                    return Err(MineruError::ServerTimeout);
+                }
                 return Err(MineruError::FileFailed {
                     code: error.code.to_string(),
                     message: error.message.clone(),
@@ -856,6 +863,24 @@ mod tests {
         let error = client.extract("a.pdf", Bytes::from_static(PDF), 1, &no_events).await.expect_err("fails");
         assert!(matches!(&error, MineruError::FileFailed { code, .. } if code == "parse_failed"), "{error}");
         assert!(error.to_string().contains("bad pdf"));
+    }
+
+    #[tokio::test]
+    async fn the_servers_own_timeout_is_told_apart() {
+        let server = MockServer::start_async().await;
+        mock_create(&server, task_json("/v1/tasks/t1/uploads/f1")).await;
+        mock_upload(&server).await;
+        mock_poll(
+            &server,
+            status_json(
+                "failed",
+                serde_json::json!({"error": {"code": "task_timeout", "message": "Task execution timed out"}}),
+            ),
+        )
+        .await;
+        let client = client_for(&server, None);
+        let error = client.extract("a.pdf", Bytes::from_static(PDF), 1, &no_events).await.expect_err("fails");
+        assert!(matches!(error, MineruError::ServerTimeout), "{error}");
     }
 
     #[tokio::test]
