@@ -1737,5 +1737,10 @@ expression: definition
       "items"
     ],
     "type": "object"
+  },
+  "annotations": {
+    "title": "Search items",
+    "readOnlyHint": true,
+    "openWorldHint": false
   }
 }

@@ -396,5 +396,12 @@ expression: definition
       "results"
     ],
     "type": "object"
+  },
+  "annotations": {
+    "title": "Enrich items",
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": true
   }
 }

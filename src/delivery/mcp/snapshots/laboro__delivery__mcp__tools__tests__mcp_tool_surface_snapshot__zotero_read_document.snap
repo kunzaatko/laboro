@@ -300,5 +300,10 @@ expression: definition
       "document"
     ],
     "type": "object"
+  },
+  "annotations": {
+    "title": "Read document",
+    "readOnlyHint": true,
+    "openWorldHint": false
   }
 }

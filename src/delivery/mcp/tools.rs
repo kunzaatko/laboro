@@ -413,7 +413,7 @@ impl ZoteroLibraryTools {
     /// search results. Semantic retrieval is a separate capability.
     ///
     /// Uses the active configured library.
-    #[tool(output_schema = schema_for_output::<SearchItemsResult>(), description = "Search Zotero items by query with filters and sort. Pages by `offset` and `limit` \
+    #[tool(annotations(title = "Search items", read_only_hint = true, open_world_hint = false), output_schema = schema_for_output::<SearchItemsResult>(), description = "Search Zotero items by query with filters and sort. Pages by `offset` and `limit` \
                        (at most 100); continue with `page.next_offset` until it is absent.")]
     async fn zotero_search_items(
         &self,
@@ -487,7 +487,7 @@ impl ZoteroLibraryTools {
     /// Distinct from `zotero_search_items` (native metadata search): this runs a configured
     /// retrieval profile over the points written by `laboro index sync`. Hits carry everything
     /// needed to cite them from the Qdrant payload; no Zotero request is made.
-    #[tool(output_schema = schema_for_output::<SemanticSearchResult>(), description = "Search the indexed library by meaning or keywords with a retrieval profile: returns the \
+    #[tool(annotations(title = "Semantic search", read_only_hint = true, open_world_hint = false), output_schema = schema_for_output::<SemanticSearchResult>(), description = "Search the indexed library by meaning or keywords with a retrieval profile: returns the \
                        best matching passages (level chunk: item key, title, creators, year, pages, text; with \
                        `matched`, the equations, figures or tables of the passage that matched: LaTeX or caption, \
                        description, page and image resource) or papers (level document: item fields and \
@@ -565,7 +565,7 @@ impl ZoteroLibraryTools {
     /// Gets one or more Zotero items by key with optional expansions.
     ///
     /// Uses the active configured library.
-    #[tool(output_schema = schema_for_output::<GetItemsResult>(), description = "Get many Zotero items in one call: pass every key you need in `item_keys` (up to 100) \
+    #[tool(annotations(title = "Get items", read_only_hint = true, open_world_hint = false), output_schema = schema_for_output::<GetItemsResult>(), description = "Get many Zotero items in one call: pass every key you need in `item_keys` (up to 100) \
                        instead of calling once per item. Each item is summarized (key, citation key, title, \
                        creators, year, type, DOI, collections, tags, PDF attachments with their outline URI, Zotero \
                        link); `include` adds the full fields, notes, attachment records or Zotero full text.")]
@@ -643,7 +643,7 @@ impl ZoteroLibraryTools {
     /// Lists the Zotero collection tree.
     ///
     /// Uses the active configured library.
-    #[tool(output_schema = schema_for_output::<ListCollectionsResult>(), description = "List the library's collections as one tree in one call: key, name, parent, item count \
+    #[tool(annotations(title = "List collections", read_only_hint = true, open_world_hint = false), output_schema = schema_for_output::<ListCollectionsResult>(), description = "List the library's collections as one tree in one call: key, name, parent, item count \
                        and subcollections of each. `parent` returns only that collection and its subcollections. \
                        Collection filters of the other tools take these keys, not names.")]
     async fn zotero_list_collections(
@@ -681,7 +681,7 @@ impl ZoteroLibraryTools {
     /// Lists Zotero tags with filters and pagination.
     ///
     /// Uses the active configured library.
-    #[tool(output_schema = schema_for_output::<ListTagsResult>(), description = "List Zotero tags, optionally by prefix or collection. Pages by `offset` and `limit` (at \
+    #[tool(annotations(title = "List tags", read_only_hint = true, open_world_hint = false), output_schema = schema_for_output::<ListTagsResult>(), description = "List Zotero tags, optionally by prefix or collection. Pages by `offset` and `limit` (at \
                        most 100); continue with `page.next_offset` until it is absent.")]
     async fn zotero_list_tags(
         &self,
@@ -724,7 +724,7 @@ impl ZoteroLibraryTools {
     }
 
     /// Reads one part of an attachment, as the attachment resources do.
-    #[tool(output_schema = schema_for_output::<ReadDocumentResult>(), description = "Read a PDF attachment step by step, cheapest first. `part`: `outline` (the heading tree \
+    #[tool(annotations(title = "Read document", read_only_hint = true, open_world_hint = false), output_schema = schema_for_output::<ReadDocumentResult>(), description = "Read a PDF attachment step by step, cheapest first. `part`: `outline` (the heading tree \
                           with every section's position, pages, size in tokens and characters and its images, tables \
                           and equations, plus the size of the whole document and of Zotero's full text; no body \
                           text), `section` (one section by its outline position in `section`, e.g. `2.3`: its own \
@@ -819,7 +819,7 @@ impl ZoteroLibraryTools {
     /// Batch item mutations: create, patch, trash, notes, tags, relations, collection membership.
     ///
     /// Uses the active configured library and the session's write backend.
-    #[tool(output_schema = schema_for_output::<WriteResultEnvelope>(), description = "Batch item mutations: create, patch, trash, notes, tags, relations, collection \
+    #[tool(annotations(title = "Write items", read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false), output_schema = schema_for_output::<WriteResultEnvelope>(), description = "Batch item mutations: create, patch, trash, notes, tags, relations, collection \
                           membership. Writes go to the local Zotero API when Zotero 10 or later runs and Laboro \
                           may write there, else to the web API; `context.source` names the API written to. \
                           Laboro reads each object's current version itself; a `conflict` outcome means the object \
@@ -855,7 +855,7 @@ impl ZoteroLibraryTools {
     /// Batch collection mutations: create, rename, reparent, trash.
     ///
     /// Uses the active configured library and the session's write backend.
-    #[tool(output_schema = schema_for_output::<WriteResultEnvelope>(), description = "Batch collection mutations: create, rename, reparent, trash. Writes go to the local \
+    #[tool(annotations(title = "Write collections", read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false), output_schema = schema_for_output::<WriteResultEnvelope>(), description = "Batch collection mutations: create, rename, reparent, trash. Writes go to the local \
                           Zotero API when Zotero 10 or later runs and Laboro may write there, else to the web API; \
                           `context.source` names the API written to. Laboro reads each collection's current \
                           version itself; a `conflict` outcome means it changed while it was written: retry. The \
@@ -886,7 +886,7 @@ impl ZoteroLibraryTools {
     /// Batch attachment operations: attach file, replace file, trash.
     ///
     /// Uses the active configured library and the session's write backend.
-    #[tool(output_schema = schema_for_output::<WriteResultEnvelope>(), description = "Batch attachment operations: attach file, replace file, trash. Writes go to the local \
+    #[tool(annotations(title = "Write attachments", read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false), output_schema = schema_for_output::<WriteResultEnvelope>(), description = "Batch attachment operations: attach file, replace file, trash. Writes go to the local \
                           Zotero API when Zotero 10 or later runs and Laboro may write there (files are stored by \
                           Zotero itself), else to the web API (files go to Zotero storage); `context.source` names \
                           the API written to. Laboro reads each attachment's current version itself; a `conflict` \
@@ -918,7 +918,7 @@ impl ZoteroLibraryTools {
     // --- Metadata translation tools (reads local-first; writes through the selected write backend) ---
 
     /// Looks up identifiers with the Zotero translators and optionally adds them.
-    #[tool(output_schema = schema_for_output::<LookupIdentifierResult>(), description = "Look up DOIs, ISBNs, PMIDs or arXiv IDs with Zotero's translators (the translation \
+    #[tool(annotations(title = "Look up identifiers", read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = true), output_schema = schema_for_output::<LookupIdentifierResult>(), description = "Look up DOIs, ISBNs, PMIDs or arXiv IDs with Zotero's translators (the translation \
                        server) and optionally add them to the library. `add` defaults to false: nothing is \
                        written, and each result carries the translated item data (`item`) and whether the library \
                        already has it. With `add: true`, identifiers not yet in the library are created (in \
@@ -984,7 +984,7 @@ impl ZoteroLibraryTools {
     }
 
     /// Fills empty fields of library items from their identifiers.
-    #[tool(output_schema = schema_for_output::<EnrichItemsResult>(), description = "Fill empty metadata fields of library items from their DOI, ISBN, PMID or arXiv ID with \
+    #[tool(annotations(title = "Enrich items", read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = true), output_schema = schema_for_output::<EnrichItemsResult>(), description = "Fill empty metadata fields of library items from their DOI, ISBN, PMID or arXiv ID with \
                        Zotero's translators. Each entry of `items` names a library item by `key`, an `identifier` \
                        the library already holds, or both (the identifier then replaces the one read from the \
                        item). Only empty fields that the item's type has are filled; the item type, `extra`, \

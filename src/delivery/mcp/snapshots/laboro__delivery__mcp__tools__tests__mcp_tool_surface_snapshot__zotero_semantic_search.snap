@@ -739,5 +739,10 @@ expression: definition
       "hits"
     ],
     "type": "object"
+  },
+  "annotations": {
+    "title": "Semantic search",
+    "readOnlyHint": true,
+    "openWorldHint": false
   }
 }

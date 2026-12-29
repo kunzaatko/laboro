@@ -175,5 +175,10 @@ expression: definition
       "collections"
     ],
     "type": "object"
+  },
+  "annotations": {
+    "title": "List collections",
+    "readOnlyHint": true,
+    "openWorldHint": false
   }
 }

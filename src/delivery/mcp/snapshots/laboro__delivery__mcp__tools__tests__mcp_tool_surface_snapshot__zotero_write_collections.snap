@@ -331,5 +331,12 @@ expression: definition
       "results"
     ],
     "type": "object"
+  },
+  "annotations": {
+    "title": "Write collections",
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": false
   }
 }

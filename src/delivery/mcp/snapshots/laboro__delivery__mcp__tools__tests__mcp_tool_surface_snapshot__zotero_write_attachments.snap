@@ -317,5 +317,12 @@ expression: definition
       "results"
     ],
     "type": "object"
+  },
+  "annotations": {
+    "title": "Write attachments",
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": false
   }
 }

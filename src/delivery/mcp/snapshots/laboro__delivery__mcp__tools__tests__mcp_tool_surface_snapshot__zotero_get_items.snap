@@ -1580,5 +1580,10 @@ expression: definition
       "items"
     ],
     "type": "object"
+  },
+  "annotations": {
+    "title": "Get items",
+    "readOnlyHint": true,
+    "openWorldHint": false
   }
 }

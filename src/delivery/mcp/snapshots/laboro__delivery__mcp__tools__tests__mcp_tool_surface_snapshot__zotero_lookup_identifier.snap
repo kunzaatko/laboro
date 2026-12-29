@@ -351,5 +351,12 @@ expression: definition
       "results"
     ],
     "type": "object"
+  },
+  "annotations": {
+    "title": "Look up identifiers",
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": true
   }
 }

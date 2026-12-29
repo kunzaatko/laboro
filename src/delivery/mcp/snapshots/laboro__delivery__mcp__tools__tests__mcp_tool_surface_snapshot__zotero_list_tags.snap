@@ -244,5 +244,10 @@ expression: definition
       "tags"
     ],
     "type": "object"
+  },
+  "annotations": {
+    "title": "List tags",
+    "readOnlyHint": true,
+    "openWorldHint": false
   }
 }
