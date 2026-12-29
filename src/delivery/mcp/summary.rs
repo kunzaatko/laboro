@@ -102,9 +102,9 @@ pub(crate) struct ItemSummary {
     pub year: Option<String>,
     #[serde(rename = "DOI", skip_serializing_if = "Option::is_none")]
     pub doi: Option<String>,
-    /// Keys of the collections holding the item.
+    /// The collections holding the item; filters take their keys.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub collections: Vec<String>,
+    pub collections: Vec<CollectionRef>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
     /// The parent item of an attachment or note.
@@ -127,6 +127,15 @@ pub(crate) struct ItemSummary {
     /// `include.fulltext`: Zotero's full text.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fulltext: Option<FulltextContent>,
+}
+
+/// A collection holding an item.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct CollectionRef {
+    pub key: String,
+    /// Absent when the collection could not be listed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// A PDF attachment of an item.
@@ -180,7 +189,13 @@ pub(crate) fn summarize(item: &Item, library: LibraryIdentity) -> ItemSummary {
         creators: text(&json, "/meta/creatorSummary"),
         year,
         doi: text(&json, "/data/DOI"),
-        collections: strings("/data/collections", None),
+        collections: strings("/data/collections", None)
+            .into_iter()
+            .map(|key| CollectionRef {
+                key,
+                name: None,
+            })
+            .collect(),
         tags: strings("/data/tags", Some("tag")),
         parent_item: text(&json, "/data/parentItem"),
         pdfs: Vec::new(),
@@ -287,7 +302,10 @@ mod tests {
             (Some("doe2021optics"), Some("Doe and Roe"), Some("2021"))
         );
         assert_eq!((summary.doi.as_deref(), summary.tags.as_slice()), (Some("10.1/x"), &["ml".to_owned()][..]));
-        assert_eq!(summary.collections, ["COLL0001"]);
+        assert_eq!(
+            summary.collections.iter().map(|collection| collection.key.as_str()).collect::<Vec<_>>(),
+            ["COLL0001"]
+        );
         assert_eq!(summary.link, "zotero://select/library/items/ITEM0001");
         assert!(has_children(&item));
 

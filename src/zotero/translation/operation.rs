@@ -348,7 +348,7 @@ async fn pdf_child(read: &SelectedReadService<'_>, key: &str) -> Result<Option<S
 // Lookup and add
 // =========================================================================
 
-/// Status of one identifier of [`lookup`].
+/// Status of one identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum LookupStatus {
@@ -855,7 +855,7 @@ async fn attach_new_pdfs(
 // Enrich
 // =========================================================================
 
-/// Status of one item of [`enrich`].
+/// Status of one item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum EnrichStatus {

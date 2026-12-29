@@ -4,7 +4,7 @@ expression: definition
 ---
 {
   "name": "zotero_search_items",
-  "description": "Search Zotero items by query with filters and sort. Pages by `offset` and `limit` (at most 100); continue with `page.next_offset` until it is absent.",
+  "description": "Find library items by title, creator and year, or with `query.mode: everything` by all fields and full text, optionally within a collection, by tags or item types, sorted. Use it for known papers, authors and exact terms; use `zotero_semantic_search` for questions about what papers say. Returns item summaries with their PDF attachments; `include.fields` adds the full records. Pages by `offset` and `limit`; continue with `page.next_offset` until it is absent.",
   "inputSchema": {
     "$defs": {
       "SearchFilters": {
@@ -116,7 +116,7 @@ expression: definition
         "type": "string"
       },
       "SortField": {
-        "description": "Sort field for item search results.\n\nMaps to the Zotero API `sort` parameter values.",
+        "description": "Field to sort by.",
         "enum": [
           "date_added",
           "date_modified",
@@ -146,9 +146,10 @@ expression: definition
         "$ref": "#/$defs/SearchInclude"
       },
       "limit": {
-        "description": "Results per page, 1-100 (default 50; larger values are capped at 100).",
+        "description": "Results per page, 1-100 (default 50).",
         "format": "uint",
-        "minimum": 0,
+        "maximum": 100,
+        "minimum": 1,
         "type": [
           "integer",
           "null"
@@ -182,6 +183,25 @@ expression: definition
   },
   "outputSchema": {
     "$defs": {
+      "CollectionRef": {
+        "description": "A collection holding an item.",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "description": "Absent when the collection could not be listed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "type": "object"
+      },
       "Creator": {
         "description": "A creator on an item.",
         "properties": {
@@ -214,7 +234,7 @@ expression: definition
       },
       "FulltextContent": {
         "$ref": "#/$defs/FulltextContent2",
-        "description": "Full-text content for an attachment, serialized identically to the\nZotero API full-text response."
+        "description": "An attachment's Zotero full text, as the Zotero API returns it."
       },
       "FulltextContent2": {
         "description": "Full-text content and indexing stats.",
@@ -258,7 +278,7 @@ expression: definition
       },
       "Item": {
         "$ref": "#/$defs/Item2",
-        "description": "A Zotero item with its full metadata, serialized identically to the\nZotero API item JSON."
+        "description": "A Zotero item record, as the Zotero API returns it."
       },
       "Item2": {
         "description": "A Zotero item.",
@@ -337,9 +357,9 @@ expression: definition
             ]
           },
           "collections": {
-            "description": "Keys of the collections holding the item.",
+            "description": "The collections holding the item; filters take their keys.",
             "items": {
-              "type": "string"
+              "$ref": "#/$defs/CollectionRef"
             },
             "type": "array"
           },
@@ -459,7 +479,7 @@ expression: definition
         "type": "object"
       },
       "LibraryIdentity": {
-        "description": "Active Zotero library identity for tool-result `context`.\n\nCanonical library identity shared by the driver and the MCP result\nenvelopes; serialized with the `type`/`id` wire shape required by the\n`context` contract.",
+        "description": "The Zotero library: `type` (`users` or `groups`) and `id`.",
         "properties": {
           "id": {
             "description": "Library ID (numeric user ID or group ID).",
@@ -1661,14 +1681,14 @@ expression: definition
         "type": "object"
       },
       "ToolContext": {
-        "description": "Execution context included in every tool result.\n\nCarries the active library identity, the backend source used, and the\nmost relevant Zotero version context. Satisfies the spec requirement:\n\"context SHALL include at least library.type, library.id, source, and\nlibrary_version when available.\"",
+        "description": "Where a write went: the library, the API written to and the library version after it.",
         "properties": {
           "library": {
             "$ref": "#/$defs/LibraryIdentity",
             "description": "The active Zotero library identity."
           },
           "library_version": {
-            "description": "The Zotero library version from `Last-Modified-Version`, when available.\nForward this as `If-Unmodified-Since-Version` on subsequent writes.",
+            "description": "The library version after the write, when Zotero reports it.",
             "format": "int64",
             "type": [
               "integer",
@@ -1676,7 +1696,7 @@ expression: definition
             ]
           },
           "source": {
-            "description": "The backend source: `\"local-api\"` (reads) or `\"web-api\"` (writes).",
+            "description": "The API written to: `local-api` or `web-api`.",
             "type": "string"
           }
         },
@@ -1691,8 +1711,15 @@ expression: definition
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
       "context": {
-        "$ref": "#/$defs/ToolContext",
-        "description": "Execution context (library, source, version)."
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ToolContext"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Writes only: where the write went."
       },
       "items": {
         "items": {
@@ -1711,14 +1738,14 @@ expression: definition
         ]
       },
       "partial_failures": {
-        "description": "Partial failures for items or operations that did not succeed.",
+        "description": "Items or operations that did not succeed.",
         "items": {
           "$ref": "#/$defs/PartialFailure"
         },
         "type": "array"
       },
       "summary": {
-        "description": "Short text summary suitable for MCP `content`.",
+        "description": "What the call did, in one line.",
         "type": "string"
       },
       "warnings": {
@@ -1731,9 +1758,6 @@ expression: definition
     },
     "required": [
       "summary",
-      "context",
-      "warnings",
-      "partial_failures",
       "items"
     ],
     "type": "object"

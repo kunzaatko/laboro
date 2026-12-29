@@ -20,20 +20,14 @@
 // implementation details shared between the MCP handlers and the read/write
 // services. Only `LaboroServer` is the genuine public API boundary.
 
-/// Execution context included in every tool result.
-///
-/// Carries the active library identity, the backend source used, and the
-/// most relevant Zotero version context. Satisfies the spec requirement:
-/// "context SHALL include at least library.type, library.id, source, and
-/// library_version when available."
+/// Where a write went: the library, the API written to and the library version after it.
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub(crate) struct ToolContext {
     /// The active Zotero library identity.
     pub library: LibraryIdentity,
-    /// The backend source: `"local-api"` (reads) or `"web-api"` (writes).
+    /// The API written to: `local-api` or `web-api`.
     pub source: String,
-    /// The Zotero library version from `Last-Modified-Version`, when available.
-    /// Forward this as `If-Unmodified-Since-Version` on subsequent writes.
+    /// The library version after the write, when Zotero reports it.
     pub library_version: Option<i64>,
 }
 
@@ -68,24 +62,35 @@ pub(crate) use crate::zotero::PartialFailure;
 /// Fields common to every tool result, flattened into each result struct.
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub(crate) struct Envelope {
-    /// Short text summary suitable for MCP `content`.
+    /// What the call did, in one line.
     pub summary: String,
-    /// Execution context (library, source, version).
-    pub context: ToolContext,
+    /// Writes only: where the write went.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<ToolContext>,
     /// Non-fatal warnings.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
-    /// Partial failures for items or operations that did not succeed.
+    /// Items or operations that did not succeed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub partial_failures: Vec<PartialFailure>,
 }
 
 impl Envelope {
-    /// An envelope with no warnings and no partial failures.
-    pub(crate) fn new(summary: impl Into<String>, context: ToolContext) -> Self {
+    /// A read's envelope: no context, warnings or partial failures.
+    pub(crate) fn new(summary: impl Into<String>) -> Self {
         Self {
             summary: summary.into(),
-            context,
+            context: None,
             warnings: Vec::new(),
             partial_failures: Vec::new(),
+        }
+    }
+
+    /// A write's envelope: where it went.
+    pub(crate) fn write(summary: impl Into<String>, context: ToolContext) -> Self {
+        Self {
+            context: Some(context),
+            ..Self::new(summary)
         }
     }
 }
@@ -157,17 +162,23 @@ pub(crate) struct ReadDocumentResult {
     pub document: DocumentRead,
 }
 
-/// Which part of which attachment was read, and where the text continues.
-#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+/// What was read, and where the text continues.
+#[derive(Debug, Clone, Default, serde::Serialize, schemars::JsonSchema)]
 pub(crate) struct DocumentRead {
+    /// A `uri` read: the URI.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
     /// The attachment read (a regular item's key reads its first PDF); absent when none was found.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attachment_key: Option<String>,
-    pub part: DocumentPart,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part: Option<DocumentPart>,
     /// Characters of the part's whole text.
-    pub total_chars: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_chars: Option<usize>,
     /// The character the returned text starts at.
-    pub offset: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset: Option<usize>,
     /// Pass it as `offset` to read on; absent when the text is complete.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_offset: Option<usize>,
@@ -195,9 +206,7 @@ pub(crate) enum SortDirection {
     Desc,
 }
 
-/// Sort field for item search results.
-///
-/// Maps to the Zotero API `sort` parameter values.
+/// Field to sort by.
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SortField {
@@ -307,7 +316,8 @@ pub(crate) struct SearchItemsParams {
     /// Position of the first result to return (default 0); continue with `page.next_offset`.
     #[serde(default)]
     pub offset: u64,
-    /// Results per page, 1-100 (default 50; larger values are capped at 100).
+    /// Results per page, 1-100 (default 50).
+    #[schemars(range(min = 1, max = 100))]
     pub limit: Option<usize>,
     #[serde(default)]
     pub include: SearchInclude,
@@ -315,10 +325,7 @@ pub(crate) struct SearchItemsParams {
 
 // --- Get items params ---
 
-/// Full-text retrieval mode for `zotero_get_items`.
-///
-/// Domain contract owned by [`crate::zotero::contracts`]; re-exported so the
-/// MCP tool input schema and the Zotero service share one type.
+/// Zotero full-text mode (owned by [`crate::zotero::contracts`]).
 pub(crate) use crate::zotero::FulltextMode;
 
 /// Include expansions for `zotero_get_items`.
@@ -377,7 +384,8 @@ pub(crate) struct ListTagsParams {
     /// Position of the first tag to return (default 0); continue with `page.next_offset`.
     #[serde(default)]
     pub offset: u64,
-    /// Tags per page, 1-100 (default 50; larger values are capped at 100).
+    /// Tags per page, 1-100 (default 50).
+    #[schemars(range(min = 1, max = 100))]
     pub limit: Option<usize>,
 }
 
@@ -417,6 +425,19 @@ pub(crate) struct SemanticSearchParams {
     /// describes each (passages or papers, vectors, rerank, cost).
     #[serde(default)]
     pub profile: Option<String>,
+    /// `concise` (default) leaves out each hit's `references` and its page URIs in `resources`
+    /// (`laboro://attachments/{attachment_key}/pages/{page}` reads a page); `full` returns them.
+    #[serde(default)]
+    pub detail: HitDetail,
+}
+
+/// How much of each hit `zotero_semantic_search` returns.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum HitDetail {
+    #[default]
+    Concise,
+    Full,
 }
 
 impl SemanticSearchParams {
@@ -449,16 +470,16 @@ pub(crate) enum DocumentPart {
     Document,
     /// Zotero's own full text of the PDF.
     Fulltext,
-    /// The attachment record (file name, content type, md5, parent item).
-    Metadata,
 }
 
 /// A 1-based, inclusive page range.
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PageRange {
+    #[schemars(range(min = 1))]
     pub start: u32,
     /// Defaults to `start`.
+    #[schemars(range(min = 1))]
     pub end: Option<u32>,
 }
 
@@ -466,9 +487,12 @@ pub(crate) struct PageRange {
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReadDocumentParams {
-    /// An attachment key, or a regular item's key to read its first PDF attachment.
-    pub attachment_key: String,
-    pub part: DocumentPart,
+    /// An attachment key, or a regular item's key to read its first PDF attachment; with `part`.
+    #[serde(default)]
+    pub attachment_key: Option<String>,
+    /// What to read of the attachment; with `attachment_key`.
+    #[serde(default)]
+    pub part: Option<DocumentPart>,
     /// `part = section`: the position in the outline's heading tree (`2.3` is the third subsection of
     /// the second section; `0` is the text before the first heading), not the printed number.
     pub section: Option<String>,
@@ -477,6 +501,11 @@ pub(crate) struct ReadDocumentParams {
     /// The character to start at: the `next_offset` of a cut response. Defaults to 0.
     #[serde(default)]
     pub offset: usize,
+    /// Instead of `attachment_key` and `part`: a `laboro://` URI as given by a hit, an outline, a
+    /// returned image link or a tool description (documentation, facets, abstracts, images).
+    /// A cut text ends with the URI to read on.
+    #[serde(default)]
+    pub uri: Option<String>,
 }
 
 // --- Write tool params ---

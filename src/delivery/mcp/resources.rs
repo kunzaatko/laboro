@@ -37,38 +37,16 @@ The library is limited to a set of collections for this session: items and colle
 exist here. Use the tools as usual.";
 
 const INSTRUCTIONS_HEAD: &str = "\
-- Native Zotero tools (`zotero_search_items`, `zotero_get_items`, `zotero_list_collections`, \
-`zotero_list_tags`) search and read library metadata by keyword, key, collection or tag. Items come as \
-summaries with their PDF attachments; `zotero_get_items` takes many keys in one call.
-- `zotero_semantic_search` finds passages of indexed PDFs (or papers) by meaning or keywords. Prefer it for \
-conceptual questions; prefer the native search for titles, authors and exact fields. It needs `laboro index \
-sync` to have run.";
+- Find papers with `zotero_search_items` (titles, authors, exact fields) or `zotero_semantic_search` (what \
+papers say; it needs `laboro index sync` to have run). Read records with `zotero_get_items`, many keys per call.";
 
 const INSTRUCTIONS_TAIL: &str = "\
-- Cite a hit by its `item_key` and `pages`. Fetch the full record (title, creators, DOI, ...) with \
-`zotero_get_items` using that key.
-- Each hit carries `links`: `zotero://` links that open Zotero desktop on the user's machine (`item` selects \
-the item, `pdf` opens the PDF, `pages` opens each page of the passage). Give the user the page link when \
-you cite a passage, as a Markdown link. They are not MCP resources: you cannot read them.
-- Read documents in layers, cheapest first, with `zotero_read_document` or resources/read on the same \
-`laboro://` URIs: a chunk hit's `section` (the section holding the passage) and `resources` (its pages and \
-images); a document hit's `attachments[].outline`. The outline (`laboro://attachments/{key}/sections`) lists \
-every section by position (`2.3`) with pages, size in tokens and characters and its images, tables and \
-equations, and gives the size of the whole `document` and of Zotero's `fulltext`. A section returns its own \
-text and its subsections' summaries; descend explicitly. Read the whole document only when you need it. \
-Images in returned Markdown are `laboro://.../images/...` links you can read.
-- One read returns at most a fixed number of characters; a longer one is cut at a paragraph and ends with \
-how to continue (`offset` for the tool, a `?offset=N` URI for resources). Reads use the extraction cache \
-only; a miss tells you to run `laboro index sync --item <key>`. `laboro://items/{item_key}/abstract` reads an \
-abstract.
-- Documentation resources: `laboro://docs/semantic/retrieval-profiles` (what each profile searches and \
-returns), `laboro://docs/semantic/point-schema` (payload fields and which are indexed), \
-`laboro://docs/semantic/filtering` (the `filter` fields, conditions, examples and caveats), \
-`laboro://search/facets/{field}` (the values of a filter field in the index, with counts), \
-`laboro://docs/zotero/item-types` and `laboro://docs/zotero/item-types/{item_type}/fields` (item types, \
-their fields and creator types).
-- Collection filters take collection keys, not names: `zotero_list_collections` returns the whole tree.
-- The write tools (`zotero_write_*`) change the library; use them only when asked.";
+- Read papers in layers, cheapest first, with `zotero_read_document`: a hit's `section`, else the attachment's \
+outline, then only the sections you need.
+- Cite a passage by its `item_key` and `pages`, and give the user its page link from `links.pages` as a Markdown \
+link. `zotero://` links open Zotero desktop; they cannot be read.
+- Filters take collection keys (from `zotero_list_collections`), not names.
+- Change the library (`zotero_write_*`, `add`, `apply`) only when the user asks.";
 
 /// The server instructions: the fixed guidance with one line per configured retrieval profile,
 /// or why semantic search cannot run, and whether the library is limited to collections.
@@ -234,7 +212,7 @@ impl ZoteroLibraryTools {
                 {
                     let catalog = self.item_types().await?;
                     let text = catalog.fields_markdown(item_type).ok_or_else(|| {
-                        McpError::resource_not_found(
+                        McpError::invalid_params(
                             format!("unknown item type {item_type:?}; read {ITEM_TYPES_URI} for the valid names"),
                             None,
                         )
@@ -245,7 +223,7 @@ impl ZoteroLibraryTools {
                 } else if let Some((content, offset)) = resource_uri::parse_with_offset(uri) {
                     self.read_content(uri, content, offset).await?
                 } else {
-                    return Err(McpError::resource_not_found(format!("unknown resource {uri}"), None));
+                    return Err(McpError::invalid_params(format!("unknown resource {uri}"), None));
                 }
             }
         };
@@ -274,7 +252,7 @@ impl ZoteroLibraryTools {
                 } => McpError::invalid_params(error.to_string(), None),
                 SearchError::CollectionMissing {
                     ..
-                } => McpError::resource_not_found(error.to_string(), None),
+                } => McpError::invalid_params(error.to_string(), None),
                 _ => McpError::internal_error(error.to_string(), None),
             })?;
         // Items in scope may also be in collections outside it.
@@ -310,7 +288,7 @@ impl ZoteroLibraryTools {
                 let item = serde_json::to_value(&item.data.data).unwrap_or_default();
                 let text = item.get("abstractNote").and_then(|value| value.as_str()).unwrap_or_default();
                 if text.trim().is_empty() {
-                    return Err(McpError::resource_not_found(format!("item {item_key} has no abstract"), None));
+                    return Err(McpError::invalid_params(format!("item {item_key} has no abstract"), None));
                 }
                 return Ok(ResourceContents::text(text, uri));
             }
@@ -346,7 +324,7 @@ impl ZoteroLibraryTools {
         let resolved = self.attachment(&attachment_key).await?;
         let text = match self.part_text(&resolved, &part).await? {
             PartText::Text(text) => text,
-            PartText::Missing(reason) => return Err(McpError::resource_not_found(reason, None)),
+            PartText::Missing(reason) => return Err(McpError::invalid_params(reason, None)),
         };
         let limit = self.max_response_chars;
         let excerpt = reading::excerpt(&text, offset, limit)
@@ -363,6 +341,6 @@ impl ZoteroLibraryTools {
 
     /// The attachment a resource names; a regular item without a PDF is not found.
     async fn attachment(&self, key: &str) -> Result<Resolved, McpError> {
-        self.resolve_attachment(key).await?.map_err(|reason| McpError::resource_not_found(reason, None))
+        self.resolve_attachment(key).await?.map_err(|reason| McpError::invalid_params(reason, None))
     }
 }

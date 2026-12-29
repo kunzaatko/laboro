@@ -106,6 +106,9 @@ pub struct ZoteroLibraryTools {
     pub(super) scope: Option<Scope>,
     /// Where every tool call and resource read is logged (`[mcp].log_calls`); `None` logs nothing.
     call_log: Option<Arc<CallLog>>,
+    /// Collection names by key, for item summaries: refreshed by every listing of the
+    /// collections and when a summary names a key it lacks, cleared by collection writes.
+    collection_names: Arc<tokio::sync::RwLock<std::collections::HashMap<String, String>>>,
 }
 
 impl ZoteroLibraryTools {
@@ -124,6 +127,7 @@ impl ZoteroLibraryTools {
             max_response_chars: crate::config::DEFAULT_MAX_RESPONSE_CHARS,
             scope: None,
             call_log: None,
+            collection_names: Arc::default(),
         }
     }
 
@@ -272,40 +276,75 @@ impl ZoteroLibraryTools {
         summary: String,
         failures: impl Iterator<Item = PartialFailure>,
         preview_hint: Option<&str>,
+        writes: bool,
     ) -> Envelope {
         let mut warnings = report.warnings.clone();
         warnings.extend(preview_hint.map(str::to_owned));
         Envelope {
             warnings,
             partial_failures: failures.collect(),
-            ..Envelope::new(summary, self.library_context(report.source, report.version))
+            // A preview writes nothing, so it has no write context.
+            context: writes.then(|| self.library_context(report.source, report.version)),
+            ..Envelope::new(summary)
         }
     }
 
     /// A graceful `zotero_read_document` result without text: no PDF to read, or no Zotero full
     /// text. The reason is the summary and a warning.
-    fn document_missing(
-        &self,
-        source: &str,
-        attachment_key: Option<String>,
-        part: DocumentPart,
-        reason: String,
-    ) -> CallToolResult {
+    fn document_missing(&self, attachment_key: Option<String>, part: DocumentPart, reason: String) -> CallToolResult {
         let result = ReadDocumentResult {
             envelope: Envelope {
                 warnings: vec![reason.clone()],
-                ..Envelope::new(reason, self.library_context(source, None))
+                ..Envelope::new(reason)
             },
             document: DocumentRead {
                 attachment_key,
-                part,
-                total_chars: 0,
-                offset: 0,
-                next_offset: None,
-                text: None,
+                part: Some(part),
+                ..DocumentRead::default()
             },
         };
         success(&result)
+    }
+
+    /// `zotero_read_document` with a `uri`: the resource as `resources/read` returns it, its text
+    /// in `document.text` or, for an image, as image content.
+    async fn read_document_uri(&self, uri: &str) -> Result<CallToolResult, McpError> {
+        let read = self.read_resource_uri(uri).await?;
+        let contents = read
+            .contents
+            .into_iter()
+            .next()
+            .ok_or_else(|| McpError::internal_error(format!("{uri} returned no contents"), None))?;
+        let (text, image) = match contents {
+            ResourceContents::TextResourceContents {
+                text,
+                ..
+            } => (Some(text), None),
+            ResourceContents::BlobResourceContents {
+                blob,
+                mime_type,
+                ..
+            } => (None, Some((blob, mime_type.unwrap_or_else(|| "application/octet-stream".to_owned())))),
+            _ => return Err(McpError::internal_error(format!("{uri} returned contents of an unknown kind"), None)),
+        };
+        let summary = match (&text, &image) {
+            (Some(text), _) => format!("Read {uri} ({} characters)", text.chars().count()),
+            (None, Some((_, mime))) => format!("Read {uri} ({mime})"),
+            (None, None) => format!("Read {uri}"),
+        };
+        let result = ReadDocumentResult {
+            envelope: Envelope::new(summary),
+            document: DocumentRead {
+                uri: Some(uri.to_owned()),
+                text,
+                ..DocumentRead::default()
+            },
+        };
+        let mut response = document_response(result);
+        if let Some((blob, mime)) = image {
+            response.content.push(ContentBlock::image(blob, mime));
+        }
+        Ok(response)
     }
 
     /// Returns the active library identity for tool result context.
@@ -360,7 +399,36 @@ impl ZoteroLibraryTools {
             })
             .collect();
         self.mark_extracted(&mut summaries).await;
+        self.name_collections(&mut summaries).await;
         summaries
+    }
+
+    /// Names the collections of `summaries`, listing the collections once when a key is not
+    /// known yet; when the listing fails, the names stay absent.
+    async fn name_collections(&self, summaries: &mut [super::summary::ItemSummary]) {
+        let missing = {
+            let names = self.collection_names.read().await;
+            summaries
+                .iter()
+                .flat_map(|summary| &summary.collections)
+                .any(|collection| !names.contains_key(&collection.key))
+        };
+        if missing
+            && let Ok(svc) = self.read_service()
+            && let Ok(listed) = svc.list_all_collections(false).await
+        {
+            self.remember_collection_names(&listed).await;
+        }
+        let names = self.collection_names.read().await;
+        for collection in summaries.iter_mut().flat_map(|summary| summary.collections.iter_mut()) {
+            collection.name = names.get(&collection.key).cloned();
+        }
+    }
+
+    /// Replaces the collection names with those of a listing of every collection.
+    async fn remember_collection_names(&self, listed: &[crate::zotero::Collection]) {
+        *self.collection_names.write().await =
+            listed.iter().map(|collection| (collection.key.clone(), collection.data.name.clone())).collect();
     }
 
     /// Marks the PDF attachments that have a cached extraction, with their page counts and outline
@@ -413,8 +481,11 @@ impl ZoteroLibraryTools {
     /// search results. Semantic retrieval is a separate capability.
     ///
     /// Uses the active configured library.
-    #[tool(annotations(title = "Search items", read_only_hint = true, open_world_hint = false), output_schema = schema_for_output::<SearchItemsResult>(), description = "Search Zotero items by query with filters and sort. Pages by `offset` and `limit` \
-                       (at most 100); continue with `page.next_offset` until it is absent.")]
+    #[tool(annotations(title = "Search items", read_only_hint = true, open_world_hint = false), output_schema = schema_for_output::<SearchItemsResult>(), description = "Find library items by title, creator and year, or with `query.mode: everything` by all fields \
+                       and full text, optionally within a collection, by tags or item types, sorted. Use it for known \
+                       papers, authors and exact terms; use `zotero_semantic_search` for questions about what papers \
+                       say. Returns item summaries with their PDF attachments; `include.fields` adds the full records. \
+                       Pages by `offset` and `limit`; continue with `page.next_offset` until it is absent.")]
     async fn zotero_search_items(
         &self,
         Parameters(params): Parameters<SearchItemsParams>,
@@ -454,7 +525,6 @@ impl ZoteroLibraryTools {
         };
 
         let svc = self.read_service()?;
-        let source = svc.source_label();
         let resp = match (&scope, search_params.collection_key) {
             (Some(set), Some(key)) if !set.has_collection(key) => Err(not_found()),
             (Some(set), None) => set.search(&svc, &search_params).await,
@@ -462,7 +532,6 @@ impl ZoteroLibraryTools {
         }
         .map_err(map_read_error)?;
 
-        let context = self.library_context(source, resp.library_version);
         let page = page_info(params.offset, resp.total_results, resp.data.len(), params.limit);
 
         let mut warnings = Vec::new();
@@ -474,7 +543,7 @@ impl ZoteroLibraryTools {
         let result = SearchItemsResult {
             envelope: Envelope {
                 warnings,
-                ..Envelope::new(format!("Found {} item(s) matching '{}'", page.returned, params.query.text), context)
+                ..Envelope::new(format!("Found {} item(s) matching '{}'", page.returned, params.query.text))
             },
             items,
             page: Some(page),
@@ -487,24 +556,19 @@ impl ZoteroLibraryTools {
     /// Distinct from `zotero_search_items` (native metadata search): this runs a configured
     /// retrieval profile over the points written by `laboro index sync`. Hits carry everything
     /// needed to cite them from the Qdrant payload; no Zotero request is made.
-    #[tool(annotations(title = "Semantic search", read_only_hint = true, open_world_hint = false), output_schema = schema_for_output::<SemanticSearchResult>(), description = "Search the indexed library by meaning or keywords with a retrieval profile: returns the \
-                       best matching passages (level chunk: item key, title, creators, year, pages, text; with \
-                       `matched`, the equations, figures or tables of the passage that matched: LaTeX or caption, \
-                       description, page and image resource) or papers (level document: item fields and \
-                       abstract), as the profile defines. `profile` picks one of \
-                       the configured profiles (see the server instructions and \
-                       laboro://docs/semantic/retrieval-profiles); it defaults to the server's default profile. \
-                       `score` comes from the profile's last stage (similarity, fused or reranker score) and \
-                       compares only within one response. A profile with a relevance threshold drops weak hits: \
-                       no hits with a summary saying no passage reached the threshold means the library holds \
-                       nothing relevant, not a failure. `filter` restricts the search with Qdrant's filter \
-                       structure over Laboro's field names (read laboro://docs/semantic/filtering for the fields \
-                       and conditions), e.g. {\"must\": [{\"key\": \"year\", \"range\": {\"gte\": 2020}}]} \
-                       or {\"must_not\": [{\"key\": \"tags\", \"match\": {\"value\": \"survey\"}}]}; \
-                       reference lists are excluded unless include_bibliography is set. Use the returned \
-                       item_key with zotero_get_items. For more context, read a chunk hit's `section` URI (the section holding the passage) or the outline \
-                       of a document hit's attachment, with resources/read or zotero_read_document. Requires \
-                       `laboro index sync` to have run.")]
+    #[tool(annotations(title = "Semantic search", read_only_hint = true, open_world_hint = false), output_schema = schema_for_output::<SemanticSearchResult>(), description = "Search the indexed library by meaning or keywords with a retrieval profile. Use it for \
+                       conceptual questions and to find passages to cite; use `zotero_search_items` for titles, authors \
+                       and exact fields. Returns the best passages (level chunk: item key, title, creators, year, \
+                       pages, text, and in `matched` the equations, figures or tables that matched) or papers (level \
+                       document: item fields and abstract), as the profile defines. `profile` picks a configured \
+                       profile (the server instructions and laboro://docs/semantic/retrieval-profiles describe them). \
+                       `score` compares only within one response. A profile with a relevance threshold returns no hits \
+                       when nothing is relevant: that is an answer, not a failure. `filter` restricts the search with \
+                       Qdrant's filter structure over Laboro's fields (laboro://docs/semantic/filtering), e.g. \
+                       {\"must\": [{\"key\": \"year\", \"range\": {\"gte\": 2020}}]}. Reference lists are left out \
+                       unless `include_bibliography` is set; `detail: full` adds references and page URIs. For more \
+                       context, read a chunk hit's `section` or a document hit's outline with zotero_read_document. \
+                       Needs `laboro index sync` to have run.")]
     async fn zotero_semantic_search(
         &self,
         Parameters(params): Parameters<SemanticSearchParams>,
@@ -552,10 +616,11 @@ impl ZoteroLibraryTools {
         let mut hits = searched.hits;
         let mut warnings = Vec::new();
         self.link_hits(&mut hits, &mut warnings).await;
+        trim_hits(&mut hits, params.detail);
         let result = SemanticSearchResult {
             envelope: Envelope {
                 warnings,
-                ..Envelope::new(summary, self.library_context("qdrant", None))
+                ..Envelope::new(summary)
             },
             hits,
         };
@@ -565,10 +630,10 @@ impl ZoteroLibraryTools {
     /// Gets one or more Zotero items by key with optional expansions.
     ///
     /// Uses the active configured library.
-    #[tool(annotations(title = "Get items", read_only_hint = true, open_world_hint = false), output_schema = schema_for_output::<GetItemsResult>(), description = "Get many Zotero items in one call: pass every key you need in `item_keys` (up to 100) \
-                       instead of calling once per item. Each item is summarized (key, citation key, title, \
-                       creators, year, type, DOI, collections, tags, PDF attachments with their outline URI, Zotero \
-                       link); `include` adds the full fields, notes, attachment records or Zotero full text.")]
+    #[tool(annotations(title = "Get items", read_only_hint = true, open_world_hint = false), output_schema = schema_for_output::<GetItemsResult>(), description = "Get many Zotero items in one call: pass every key you need in `item_keys` (up to 100) instead of \
+                       calling once per item. Each item is summarized (key, citation key, title, creators, year, type, \
+                       DOI, collections with names, tags, PDF attachments with their outline URI, Zotero link); \
+                       `include` adds the full fields, notes, attachment records or Zotero full text.")]
     async fn zotero_get_items(
         &self,
         Parameters(params): Parameters<GetItemsParams>,
@@ -579,7 +644,6 @@ impl ZoteroLibraryTools {
         }
 
         let svc = self.read_service()?;
-        let source = svc.source_label();
         if params.item_keys.len() > MAX_ITEM_KEYS {
             return Err(McpError::invalid_params(format!("item_keys holds at most {MAX_ITEM_KEYS} keys"), None));
         }
@@ -601,13 +665,12 @@ impl ZoteroLibraryTools {
             }
         }
         // Attachments are always read: the summary lists the PDFs.
-        let (bundles, read_failures, warnings, library_version) = svc
+        let (bundles, read_failures, warnings, _) = svc
             .get_items_with_expansions(&keys, params.include.notes, true, params.include.fulltext.clone())
             .await
             .map_err(map_read_error)?;
         failures.extend(read_failures);
 
-        let context = self.library_context(source, library_version);
         let library = self.driver.library();
         let mut items: Vec<_> = bundles
             .into_iter()
@@ -625,15 +688,13 @@ impl ZoteroLibraryTools {
             })
             .collect();
         self.mark_extracted(&mut items).await;
+        self.name_collections(&mut items).await;
 
         let result = GetItemsResult {
             envelope: Envelope {
                 warnings,
                 partial_failures: failures,
-                ..Envelope::new(
-                    format!("Retrieved {} of {} requested item(s)", items.len(), params.item_keys.len()),
-                    context,
-                )
+                ..Envelope::new(format!("Retrieved {} of {} requested item(s)", items.len(), params.item_keys.len()))
             },
             items,
         };
@@ -643,17 +704,17 @@ impl ZoteroLibraryTools {
     /// Lists the Zotero collection tree.
     ///
     /// Uses the active configured library.
-    #[tool(annotations(title = "List collections", read_only_hint = true, open_world_hint = false), output_schema = schema_for_output::<ListCollectionsResult>(), description = "List the library's collections as one tree in one call: key, name, parent, item count \
-                       and subcollections of each. `parent` returns only that collection and its subcollections. \
-                       Collection filters of the other tools take these keys, not names.")]
+    #[tool(annotations(title = "List collections", read_only_hint = true, open_world_hint = false), output_schema = schema_for_output::<ListCollectionsResult>(), description = "List the library's collections as one tree in one call: key, name, parent, item count and \
+                       subcollections of each. `parent` returns only that collection and its subcollections. Collection \
+                       filters of the other tools take these keys, not names.")]
     async fn zotero_list_collections(
         &self,
         Parameters(params): Parameters<ListCollectionsParams>,
     ) -> Result<CallToolResult, McpError> {
         let svc = self.read_service()?;
-        let source = svc.source_label();
         let mut listed = svc.list_all_collections(params.include_trashed).await.map_err(map_read_error)?;
         self.driver.remember_collections(&listed).await;
+        self.remember_collection_names(&listed).await;
         let scope = self.scope_set().await?;
         if let Some(set) = scope.as_deref() {
             listed.retain(|collection| set.has_collection(&collection.key));
@@ -672,7 +733,7 @@ impl ZoteroLibraryTools {
             None => format!("{} collection(s), {} at the top level", listed.len(), collections.len()),
         };
         let result = ListCollectionsResult {
-            envelope: Envelope::new(summary, self.library_context(source, None)),
+            envelope: Envelope::new(summary),
             collections,
         };
         Ok(success(&result))
@@ -681,8 +742,10 @@ impl ZoteroLibraryTools {
     /// Lists Zotero tags with filters and pagination.
     ///
     /// Uses the active configured library.
-    #[tool(annotations(title = "List tags", read_only_hint = true, open_world_hint = false), output_schema = schema_for_output::<ListTagsResult>(), description = "List Zotero tags, optionally by prefix or collection. Pages by `offset` and `limit` (at \
-                       most 100); continue with `page.next_offset` until it is absent.")]
+    #[tool(annotations(title = "List tags", read_only_hint = true, open_world_hint = false), output_schema = schema_for_output::<ListTagsResult>(), description = "List the tags in use, optionally those starting with `prefix` or used in one collection. Use it \
+                       to find exact tag names for the tag filters of `zotero_search_items` and \
+                       `zotero_semantic_search`. Pages by `offset` and `limit`; continue with `page.next_offset` until \
+                       it is absent.")]
     async fn zotero_list_tags(
         &self,
         Parameters(params): Parameters<ListTagsParams>,
@@ -702,7 +765,6 @@ impl ZoteroLibraryTools {
         };
 
         let svc = self.read_service()?;
-        let source = svc.source_label();
         let resp = match (self.scope_set().await?, list_params.collection_key) {
             (Some(set), Some(key)) if !set.has_collection(key) => Err(not_found()),
             (Some(_), Some(key)) => svc.collection_item_tags(key, params.limit, params.offset).await,
@@ -712,11 +774,10 @@ impl ZoteroLibraryTools {
         .map_err(map_read_error)?;
         self.driver.remember_tags(&resp.data).await;
 
-        let context = self.library_context(source, resp.library_version);
         let page = page_info(params.offset, resp.total_results, resp.data.len(), params.limit);
 
         let result = ListTagsResult {
-            envelope: Envelope::new(format!("Found {} tag(s)", page.returned), context),
+            envelope: Envelope::new(format!("Found {} tag(s)", page.returned)),
             tags: resp.data,
             page: Some(page),
         };
@@ -724,27 +785,37 @@ impl ZoteroLibraryTools {
     }
 
     /// Reads one part of an attachment, as the attachment resources do.
-    #[tool(annotations(title = "Read document", read_only_hint = true, open_world_hint = false), output_schema = schema_for_output::<ReadDocumentResult>(), description = "Read a PDF attachment step by step, cheapest first. `part`: `outline` (the heading tree \
-                          with every section's position, pages, size in tokens and characters and its images, tables \
-                          and equations, plus the size of the whole document and of Zotero's full text; no body \
-                          text), `section` (one section by its outline position in `section`, e.g. `2.3`: its own \
-                          text and the summaries of its subsections), `pages` (`pages.start` to `pages.end`, \
-                          1-based), `document` (the whole extracted Markdown), `fulltext` (Zotero's own full text) \
-                          or `metadata` (the attachment record). A search hit's `section` URI \
-                          (`.../sections/{position}`) ends in the position to pass. Images appear as laboro:// links you can read as resources. A long text is cut at a \
-                          paragraph and ends with a notice: read on with the returned `next_offset` as `offset`. \
-                          `attachment_key` may be a regular item's key to read its first PDF. Extracted parts need \
-                          `laboro index sync` to have run.")]
+    #[tool(annotations(title = "Read document", read_only_hint = true, open_world_hint = false), output_schema = schema_for_output::<ReadDocumentResult>(), description = "Read a PDF attachment step by step, cheapest first, by `attachment_key` and `part`: `outline` \
+                       (every section's position, pages and size in tokens and characters, its images, tables and \
+                       equations, and the size of the whole document and of Zotero's full text; no body text), \
+                       `section` (one section by its outline position, e.g. `2.3`: its own text and its subsections' \
+                       summaries; a hit's `section` URI ends in it), `pages` (`pages.start` to `pages.end`), `document` \
+                       (the whole extracted Markdown) or `fulltext` (Zotero's full text). `attachment_key` may be a \
+                       regular item's key to read its first PDF. Instead, `uri` reads any laboro:// URI as given by a \
+                       hit, an outline, an image link in returned Markdown or a description (documentation, facets, \
+                       abstracts); images come back as image content. A long text is cut at a paragraph and ends with \
+                       how to read on. Extracted parts need `laboro index sync` to have run.")]
     async fn zotero_read_document(
         &self,
         Parameters(params): Parameters<ReadDocumentParams>,
     ) -> Result<CallToolResult, McpError> {
+        if let Some(uri) = &params.uri {
+            if params.attachment_key.is_some() || params.part.is_some() || params.offset != 0 {
+                return Err(McpError::invalid_params(
+                    "pass either `uri` (with `?offset=N` to read on) or `attachment_key` and `part`",
+                    None,
+                ));
+            }
+            return self.read_document_uri(uri).await;
+        }
+        let (Some(attachment_key), Some(document_part)) = (&params.attachment_key, params.part) else {
+            return Err(McpError::invalid_params("pass `attachment_key` and `part`, or a `uri`", None));
+        };
         let part =
-            match params.part {
+            match document_part {
                 DocumentPart::Outline => Part::Outline,
                 DocumentPart::Document => Part::Document,
                 DocumentPart::Fulltext => Part::Fulltext,
-                DocumentPart::Metadata => Part::Metadata,
                 DocumentPart::Section => {
                     Part::Section(params.section.clone().filter(|section| !section.trim().is_empty()).ok_or_else(
                         || McpError::invalid_params("part `section` needs `section`, e.g. \"2.1\"", None),
@@ -770,15 +841,15 @@ impl ZoteroLibraryTools {
         if params.pages.is_some() && !matches!(part, Part::Pages(..)) {
             return Err(McpError::invalid_params("`pages` is only valid with part `pages`", None));
         }
-        let source = self.read_service()?.source_label();
-        let attachment = match self.resolve_attachment(&params.attachment_key).await? {
+        self.read_service()?;
+        let attachment = match self.resolve_attachment(attachment_key).await? {
             Ok(attachment) => attachment,
-            Err(reason) => return Ok(self.document_missing(source, None, params.part, reason)),
+            Err(reason) => return Ok(self.document_missing(None, document_part, reason)),
         };
         let text = match self.part_text(&attachment, &part).await? {
             PartText::Text(text) => text,
             PartText::Missing(reason) => {
-                return Ok(self.document_missing(source, Some(attachment.key), params.part, reason));
+                return Ok(self.document_missing(Some(attachment.key), document_part, reason));
             }
         };
         let limit = self.max_response_chars;
@@ -788,27 +859,28 @@ impl ZoteroLibraryTools {
         let summary = match excerpt.next_offset() {
             Some(next) => format!(
                 "Read {} of attachment {}: characters {} to {next} of {}; continue at offset {next}",
-                part_name(params.part),
+                part_name(document_part),
                 attachment.key,
                 excerpt.offset,
                 excerpt.total
             ),
             None => format!(
                 "Read {} of attachment {} ({} characters)",
-                part_name(params.part),
+                part_name(document_part),
                 attachment.key,
                 excerpt.total
             ),
         };
         let result = ReadDocumentResult {
-            envelope: Envelope::new(summary, self.library_context(source, None)),
+            envelope: Envelope::new(summary),
             document: DocumentRead {
                 attachment_key: Some(attachment.key.clone()),
-                part: params.part,
-                total_chars: excerpt.total,
-                offset: excerpt.offset,
+                part: Some(document_part),
+                total_chars: Some(excerpt.total),
+                offset: Some(excerpt.offset),
                 next_offset: excerpt.next_offset(),
                 text: Some(body),
+                ..DocumentRead::default()
             },
         };
         Ok(document_response(result))
@@ -819,12 +891,12 @@ impl ZoteroLibraryTools {
     /// Batch item mutations: create, patch, trash, notes, tags, relations, collection membership.
     ///
     /// Uses the active configured library and the session's write backend.
-    #[tool(annotations(title = "Write items", read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false), output_schema = schema_for_output::<WriteResultEnvelope>(), description = "Batch item mutations: create, patch, trash, notes, tags, relations, collection \
-                          membership. Writes go to the local Zotero API when Zotero 10 or later runs and Laboro \
-                          may write there, else to the web API; `context.source` names the API written to. \
-                          Laboro reads each object's current version itself; a `conflict` outcome means the object \
-                          changed while it was written: retry. The first local write may wait until the user allows Laboro in a \
-                          Zotero prompt; if the user denies it, the call fails and nothing is written.")]
+    #[tool(annotations(title = "Write items", read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false), output_schema = schema_for_output::<WriteResultEnvelope>(), description = "Create, patch and trash items; create and edit notes; change tags, relations and collections, in \
+                       one batch. For a paper with a DOI, ISBN, PMID or arXiv ID, use `zotero_lookup_identifier` \
+                       instead of `create_item`. Laboro supplies object versions itself; a `conflict` outcome means the \
+                       object changed while it was written: read it and retry. `context.source` names the API written \
+                       to; the first local write may wait until the user allows Laboro in Zotero, and a denial writes \
+                       nothing.")]
     async fn zotero_write_items(
         &self,
         Parameters(params): Parameters<WriteItemsParams>,
@@ -855,12 +927,10 @@ impl ZoteroLibraryTools {
     /// Batch collection mutations: create, rename, reparent, trash.
     ///
     /// Uses the active configured library and the session's write backend.
-    #[tool(annotations(title = "Write collections", read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false), output_schema = schema_for_output::<WriteResultEnvelope>(), description = "Batch collection mutations: create, rename, reparent, trash. Writes go to the local \
-                          Zotero API when Zotero 10 or later runs and Laboro may write there, else to the web API; \
-                          `context.source` names the API written to. Laboro reads each collection's current \
-                          version itself; a `conflict` outcome means it changed while it was written: retry. The \
-                          first local write may wait until the user allows Laboro in a Zotero prompt; if the user denies it, \
-                          the call fails and nothing is written.")]
+    #[tool(annotations(title = "Write collections", read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false), output_schema = schema_for_output::<WriteResultEnvelope>(), description = "Create, rename, reparent and trash collections in one batch. Laboro supplies object versions \
+                       itself; a `conflict` outcome means the object changed while it was written: read it and retry. \
+                       `context.source` names the API written to; the first local write may wait until the user allows \
+                       Laboro in Zotero, and a denial writes nothing.")]
     async fn zotero_write_collections(
         &self,
         Parameters(params): Parameters<WriteCollectionsParams>,
@@ -879,6 +949,7 @@ impl ZoteroLibraryTools {
             }
         };
 
+        self.collection_names.write().await.clear();
         let envelope = build_write_envelope(self, &svc, &outcomes, &options, "collections");
         Ok(success(&envelope))
     }
@@ -886,13 +957,10 @@ impl ZoteroLibraryTools {
     /// Batch attachment operations: attach file, replace file, trash.
     ///
     /// Uses the active configured library and the session's write backend.
-    #[tool(annotations(title = "Write attachments", read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false), output_schema = schema_for_output::<WriteResultEnvelope>(), description = "Batch attachment operations: attach file, replace file, trash. Writes go to the local \
-                          Zotero API when Zotero 10 or later runs and Laboro may write there (files are stored by \
-                          Zotero itself), else to the web API (files go to Zotero storage); `context.source` names \
-                          the API written to. Laboro reads each attachment's current version itself; a `conflict` \
-                          outcome means it changed while it was written: retry. The first local write may wait until the \
-                          user allows Laboro in a Zotero prompt; if the user denies it, the call fails and \
-                          nothing is written.")]
+    #[tool(annotations(title = "Write attachments", read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false), output_schema = schema_for_output::<WriteResultEnvelope>(), description = "Attach local files to items, replace an attachment's file, or trash attachments, in one batch. \
+                       Laboro supplies object versions itself; a `conflict` outcome means the object changed while it \
+                       was written: read it and retry. `context.source` names the API written to; the first local write \
+                       may wait until the user allows Laboro in Zotero, and a denial writes nothing.")]
     async fn zotero_write_attachments(
         &self,
         Parameters(params): Parameters<WriteAttachmentsParams>,
@@ -931,10 +999,8 @@ impl ZoteroLibraryTools {
                        gets an open-access PDF when one is known (Zotero's open-access resolver for a DOI, arXiv \
                        for an arXiv ID); `pdf.status` is `would_attach` (preview; `version` and `url` say which \
                        PDF), `attached` (`key` is the attachment), `none_found` or `failed`. A PDF that cannot be \
-                       attached never undoes the item. Writes go to the local Zotero API when Zotero 10 or later \
-                       runs and Laboro may write there (the first write may wait until the user allows Laboro in \
-                       a Zotero prompt; if the user denies it, the call fails and nothing is written), else to \
-                       the web API; `context.source` names the API written to. Answers are cached for 7 days, so \
+                       attached never undoes the item. `context.source` names the API written to; the first local \
+                       write may wait until the user allows Laboro in Zotero, and a denial writes nothing. Answers are cached for 7 days, so \
                        a preview followed by `add: true` looks each \
                        identifier up once; `refresh: true` asks the translation server again. Translators can \
                        return wrong or malformed metadata: review it before adding.")]
@@ -949,7 +1015,7 @@ impl ZoteroLibraryTools {
         let collections = match scope.as_deref() {
             Some(set) => filed("lookup", set, &params.collections).map_err(|outcome| {
                 let message = outcome.error_message.unwrap_or_default();
-                McpError::resource_not_found(format!("{}: {message}", outcome.target_key.unwrap_or_default()), None)
+                McpError::invalid_params(format!("{}: {message}", outcome.target_key.unwrap_or_default()), None)
             })?,
             None => params.collections,
         };
@@ -977,7 +1043,7 @@ impl ZoteroLibraryTools {
         let hint = (!request.add && would_add)
             .then_some("preview only: nothing was written or downloaded; set add: true to create (and attach PDFs)");
         let result = LookupIdentifierResult {
-            envelope: self.translation_envelope(&report, summary, failures, hint),
+            envelope: self.translation_envelope(&report, summary, failures, hint, request.add),
             results: report.results,
         };
         Ok(success(&result))
@@ -999,11 +1065,9 @@ impl ZoteroLibraryTools {
                        `conflict` (the item changed since it was read; nothing written, retry), `failed`. Items \
                        without a PDF attachment also get an open-access PDF when one is known: `pdf.status` is \
                        `present` (the item has one), `would_attach` (preview; `version` and `url` say which), \
-                       `attached`, `none_found` or `failed`; the PDF never changes the item's status. Writes go \
-                       to the local Zotero API when Zotero 10 or later runs and Laboro may write there (the first \
-                       write may wait until the user allows Laboro in a Zotero prompt; if the user denies it, the \
-                       call fails and nothing is written), else to the web API; each item's version is read from \
-                       the API written to, and `context.source` names it. Answers are cached for 7 \
+                       `attached`, `none_found` or `failed`; the PDF never changes the item's status. \
+                       `context.source` names the API written to; the first local write may wait until the user \
+                       allows Laboro in Zotero, and a denial writes nothing. Answers are cached for 7 \
                        days, so a preview followed by `apply: true` looks each identifier up once; \
                        `refresh: true` asks the translation server again. Translators can return wrong or \
                        malformed metadata: review the preview before applying.")]
@@ -1062,7 +1126,7 @@ impl ZoteroLibraryTools {
         let hint = (!request.apply && would_write)
             .then_some("preview only: nothing was written or downloaded; set apply: true to fill (and attach PDFs)");
         let result = EnrichItemsResult {
-            envelope: self.translation_envelope(&report, summary, failures, hint),
+            envelope: self.translation_envelope(&report, summary, failures, hint, request.apply),
             results: report.results,
         };
         Ok(success(&result))
@@ -1231,6 +1295,16 @@ fn document_response(mut result: ReadDocumentResult) -> CallToolResult {
     response
 }
 
+/// Leaves out of concise hits their references and the page URIs of their resources.
+fn trim_hits(hits: &mut [crate::semantic::search::SearchHit], detail: HitDetail) {
+    if detail == HitDetail::Concise {
+        for hit in hits {
+            hit.references.clear();
+            hit.resources.retain(|uri| !uri.contains("/pages/"));
+        }
+    }
+}
+
 /// Wraps a result into a successful [`CallToolResult`]: the result as `structuredContent`, which
 /// the tool's `outputSchema` describes, and its JSON as a text block for clients that read
 /// `content`.
@@ -1351,7 +1425,7 @@ fn build_write_envelope(
         envelope: Envelope {
             warnings,
             partial_failures,
-            ..Envelope::new(summary, server.library_context(selected.source_label(), latest_version))
+            ..Envelope::write(summary, server.library_context(selected.source_label(), latest_version))
         },
         results: outcomes.to_vec(),
     }
@@ -1426,7 +1500,6 @@ fn part_name(part: DocumentPart) -> &'static str {
         DocumentPart::Pages => "pages",
         DocumentPart::Document => "the document",
         DocumentPart::Fulltext => "Zotero's full text",
-        DocumentPart::Metadata => "the record",
     }
 }
 
@@ -1438,7 +1511,7 @@ pub(super) fn map_read_error(e: ReadError) -> McpError {
         ZoteroApiError::Api {
             status,
             ..
-        } if *status == 404 => McpError::resource_not_found(message, None),
+        } if *status == 404 => McpError::invalid_params(message, None),
         _ => McpError::internal_error(message, None),
     }
 }
@@ -1564,7 +1637,7 @@ mod tests {
     /// a warning and a partial failure.
     #[test]
     fn write_result_envelope_snapshot() {
-        let mut envelope = Envelope::new("1 succeeded, 1 conflict", test_context("local-api"));
+        let mut envelope = Envelope::write("1 succeeded, 1 conflict", test_context("local-api"));
         envelope.warnings.push("writing through the web API: Zotero is not running".into());
         envelope.partial_failures.push(PartialFailure {
             target: "KEY2".into(),
@@ -1645,7 +1718,11 @@ mod tests {
         let server = web_only_server(&web).await;
         let selected = server.driver.dry_run_write_service().expect("web writes");
         let envelope = build_write_envelope(&server, &selected, &[], &WriteOptions::default(), "items");
-        assert_eq!(envelope.envelope.context.source, "web-api", "without a local API writes go to the web API");
+        assert_eq!(
+            envelope.envelope.context.expect("a write has context").source,
+            "web-api",
+            "without a local API writes go to the web API"
+        );
     }
 
     #[tokio::test]
@@ -1704,7 +1781,7 @@ mod tests {
     #[test]
     fn success_returns_structured_content_with_a_json_copy() {
         let result = SearchItemsResult {
-            envelope: Envelope::new("Found 3 items", test_context("local-api")),
+            envelope: Envelope::new("Found 3 items"),
             items: vec![],
             page: None,
         };
@@ -1719,11 +1796,8 @@ mod tests {
             other => panic!("expected one JSON text block, got {other:?}"),
         }
         assert_eq!(json["summary"], "Found 3 items");
-        for field in ["summary", "context", "items", "warnings", "partial_failures"] {
-            assert!(json.get(field).is_some(), "JSON must have '{field}'");
-        }
-        assert!(json.get("page").is_none(), "absent page must be omitted");
-        assert!(json["context"].get("library").is_some() && json["context"].get("source").is_some());
+        let fields: Vec<&str> = json.as_object().expect("an object").keys().map(String::as_str).collect();
+        assert_eq!(fields, ["items", "summary"], "a clean read has no context, warnings or failures: {json}");
     }
 
     // ===================================================================
@@ -1876,11 +1950,12 @@ mod tests {
 
     fn read_params(key: &str, part: DocumentPart) -> ReadDocumentParams {
         ReadDocumentParams {
-            attachment_key: key.into(),
-            part,
+            attachment_key: Some(key.into()),
+            part: Some(part),
             section: None,
             pages: None,
             offset: 0,
+            uri: None,
         }
     }
 
@@ -1937,7 +2012,6 @@ mod tests {
         assert!(result.is_error != Some(true), "{:?}", result.content);
         let json = structured_json(&result);
         assert_eq!(json["document"]["attachment_key"], "U7A79KB9", "full JSON: {json}");
-        assert_eq!(json["document"]["total_chars"], 0, "full JSON: {json}");
         assert_eq!(json["warnings"].as_array().map(Vec::len), Some(1), "full JSON: {json}");
         assert_eq!((attachment.calls(), fulltext_not_found.calls()), (1, 1));
     }
@@ -1946,7 +2020,7 @@ mod tests {
     async fn read_document_of_a_regular_item_reads_its_first_pdf_or_reports_none() {
         let mock_server = httpmock::MockServer::start();
         mock_versions_ok(&mock_server, None);
-        for (parent, children) in [("DE2W7A4Z", vec![pdf_attachment("PDFKEY01", "DE2W7A4Z")]), ("EKB3IHEJ", vec![])] {
+        for (parent, children) in [("DE2W7A4Z", vec![pdf_attachment("PDFKEY22", "DE2W7A4Z")]), ("EKB3IHEJ", vec![])] {
             mock_server.get_item(|when, then| {
                 let key = parent.parse().expect("valid key");
                 when.library_type(types::LibraryType::Users).library_id(0).item_key(&key).zotero_api_version(3);
@@ -1960,6 +2034,11 @@ mod tests {
                 then.ok(&children).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "11");
             });
         }
+        mock_server.get_item_fulltext(|when, then| {
+            let key = "PDFKEY22".parse().expect("valid key");
+            when.library_type(types::LibraryType::Users).library_id(0).item_key(&key).zotero_api_version(3);
+            then.not_found();
+        });
         let server = LaboroServer::connect_with_policies(
             &config_at_urls(&mock_server.base_url(), &mock_server.base_url(), Some("test-key")),
             TransportEnablement::all(),
@@ -1968,16 +2047,15 @@ mod tests {
         .await
         .expect("configure should succeed");
 
+        // The PDF has no Zotero full text: a graceful result that names the resolved PDF.
         let read = server
-            .zotero_read_document(Parameters(read_params("DE2W7A4Z", DocumentPart::Metadata)))
+            .zotero_read_document(Parameters(read_params("DE2W7A4Z", DocumentPart::Fulltext)))
             .await
-            .expect("the PDF's record");
-        assert_eq!(structured_json(&read)["document"]["attachment_key"], "PDFKEY01");
-        let record: serde_json::Value = serde_json::from_str(body_text(&read)).expect("the record as JSON");
-        assert_eq!(record["key"], "PDFKEY01");
+            .expect("the PDF's full text");
+        assert_eq!(structured_json(&read)["document"]["attachment_key"], "PDFKEY22");
 
         let none = server
-            .zotero_read_document(Parameters(read_params("EKB3IHEJ", DocumentPart::Metadata)))
+            .zotero_read_document(Parameters(read_params("EKB3IHEJ", DocumentPart::Fulltext)))
             .await
             .expect("a graceful result");
         assert!(none.is_error != Some(true), "{:?}", none.content);
@@ -2043,7 +2121,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn read_handlers_report_local_and_remote_context_sources() {
+    async fn read_handlers_read_through_the_local_or_the_remote_api() {
         let api_key = "test-key";
 
         let local_server = httpmock::MockServer::start();
@@ -2079,8 +2157,7 @@ mod tests {
             }))
             .await
             .expect("local read should succeed");
-        let local_json = structured_json(&local_result);
-        assert_eq!(local_json["context"]["source"], "local-api");
+        assert!(local_result.is_error != Some(true), "{:?}", local_result.content);
         assert_eq!(local_search.calls(), 1);
 
         let remote_server = httpmock::MockServer::start();
@@ -2117,8 +2194,7 @@ mod tests {
             }))
             .await
             .expect("remote read should succeed");
-        let remote_json = structured_json(&remote_result);
-        assert_eq!(remote_json["context"]["source"], "web-api");
+        assert!(remote_result.is_error != Some(true), "{:?}", remote_result.content);
         assert_eq!(remote_search.calls(), 1);
     }
 
@@ -2379,7 +2455,7 @@ mod tests {
         }
         for uri in ["laboro://nope", "laboro://docs/semantic/other", "laboro://attachments/A/unknown"] {
             let error = server.read_resource_uri(uri).await.expect_err(uri);
-            assert_eq!(error.code, ErrorCode::RESOURCE_NOT_FOUND, "{uri}");
+            assert_eq!(error.code, ErrorCode::INVALID_PARAMS, "{uri}");
         }
     }
 
@@ -2423,7 +2499,7 @@ mod tests {
 
         let error =
             server.read_resource_uri("laboro://docs/zotero/item-types/bogus/fields").await.expect_err("unknown type");
-        assert_eq!(error.code, ErrorCode::RESOURCE_NOT_FOUND);
+        assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
         assert!(error.message.contains("laboro://docs/zotero/item-types"));
     }
 
@@ -2453,7 +2529,7 @@ mod tests {
         let result = server.read_resource_uri("laboro://items/ABCD2345/abstract").await.expect("reads");
         assert_eq!(text_of(&result), ("We study things.", Some("text/plain")));
         let error = server.read_resource_uri("laboro://items/EFGH6789/abstract").await.expect_err("empty");
-        assert_eq!(error.code, ErrorCode::RESOURCE_NOT_FOUND);
+        assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
     }
 
     #[tokio::test]
@@ -2491,6 +2567,75 @@ mod tests {
             }
             other => panic!("expected blob contents, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn the_read_tool_reads_any_uri_as_text_or_image_content() {
+        let mock = httpmock::MockServer::start();
+        let cache = tempfile::tempdir().expect("dir");
+        let server = resource_server(&mock, cache.path()).await;
+        mock_item(&mock, attachment("ATTACHAB"));
+        publish_cached(cache.path(), "ATTACHAB");
+        let by_uri = |uri: &str| ReadDocumentParams {
+            attachment_key: None,
+            part: None,
+            section: None,
+            pages: None,
+            offset: 0,
+            uri: Some(uri.to_owned()),
+        };
+
+        let page_uri = "laboro://attachments/ATTACHAB/pages/1";
+        let read = server.zotero_read_document(Parameters(by_uri(page_uri))).await.expect("page");
+        let resource = server.read_resource_uri(page_uri).await.expect("page resource");
+        assert_eq!(structured_json(&read)["document"]["uri"], page_uri);
+        assert_eq!(body_text(&read), text_of(&resource).0, "the tool returns the resource's text");
+
+        let docs =
+            server.zotero_read_document(Parameters(by_uri("laboro://docs/semantic/filtering"))).await.expect("docs");
+        assert!(body_text(&docs).contains("must_not"), "{}", body_text(&docs));
+
+        let image = server
+            .zotero_read_document(Parameters(by_uri("laboro://attachments/ATTACHAB/images/page_0_image_4.jpg")))
+            .await
+            .expect("image");
+        let images: Vec<_> = image.content.iter().filter_map(|block| block.as_image()).collect();
+        assert_eq!(images.len(), 1, "{:?}", image.content);
+        assert_eq!((images[0].data.as_str(), images[0].mime_type.as_str()), ("anBn", "image/jpeg"));
+
+        let mixed = ReadDocumentParams {
+            attachment_key: Some("ATTACHAB".into()),
+            ..by_uri(page_uri)
+        };
+        let error = server.zotero_read_document(Parameters(mixed)).await.expect_err("both forms");
+        assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
+        let neither = ReadDocumentParams {
+            uri: None,
+            ..by_uri(page_uri)
+        };
+        let error = server.zotero_read_document(Parameters(neither)).await.expect_err("neither form");
+        assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
+    }
+
+    #[test]
+    fn concise_hits_leave_out_references_and_page_uris() {
+        let hit = crate::semantic::search::hit_from_payload(
+            0.5,
+            &serde_json::json!({
+                "index": {"level": "chunk"},
+                "zotero": {"parent_item": {"key": "PARENT01"}, "attachment": {"key": "ATTACHAB"}},
+                "chunk": {"pages": [3], "text": "...", "images": ["images/a.png"],
+                          "references": [{"kind": "equation", "label": "3", "page": 2, "text": "E = mc^2"}]}
+            }),
+        )
+        .expect("a hit");
+        let mut full = vec![hit.clone()];
+        trim_hits(&mut full, HitDetail::Full);
+        assert_eq!((full[0].references.len(), full[0].resources.len()), (1, 2), "full keeps everything");
+        let mut concise = vec![hit];
+        trim_hits(&mut concise, HitDetail::Concise);
+        assert!(concise[0].references.is_empty());
+        assert_eq!(concise[0].resources, ["laboro://attachments/ATTACHAB/images/a.png"]);
     }
 
     #[tokio::test]
@@ -2614,7 +2759,7 @@ mod tests {
         };
         assert_eq!(code("laboro://attachments/ATTACHAB/pages/0").await, ErrorCode::INVALID_PARAMS);
         assert_eq!(code("laboro://attachments/ATTACHAB/pages/x").await, ErrorCode::INVALID_PARAMS);
-        assert_eq!(code("laboro://attachments/ATTACHAB/pages/99").await, ErrorCode::RESOURCE_NOT_FOUND);
+        assert_eq!(code("laboro://attachments/ATTACHAB/pages/99").await, ErrorCode::INVALID_PARAMS);
         for traversal in [
             "laboro://attachments/ATTACHAB/images/../structured_content.json",
             "laboro://attachments/ATTACHAB/images/..%2Fx.png",
@@ -2625,15 +2770,12 @@ mod tests {
             let error = server.read_resource_uri(traversal).await;
             // `..%2Fx.png` has no separator and passes the syntax check; the entry does not exist.
             let error = error.expect_err(traversal);
-            assert!(
-                matches!(error.code, ErrorCode::INVALID_PARAMS | ErrorCode::RESOURCE_NOT_FOUND),
-                "{traversal}: {error:?}"
-            );
+            assert!(matches!(error.code, ErrorCode::INVALID_PARAMS), "{traversal}: {error:?}");
         }
         assert_eq!(code("laboro://attachments/ATTACHAB/images/../x.png").await, ErrorCode::INVALID_PARAMS);
         assert_eq!(code("laboro://attachments/ATTACHAB/images/x..png").await, ErrorCode::INVALID_PARAMS);
         assert_eq!(code("laboro://attachments/ATTACHAB/images/a.svg").await, ErrorCode::INVALID_PARAMS);
-        assert_eq!(code("laboro://attachments/ATTACHAB/images/none.png").await, ErrorCode::RESOURCE_NOT_FOUND);
+        assert_eq!(code("laboro://attachments/ATTACHAB/images/none.png").await, ErrorCode::INVALID_PARAMS);
     }
 
     #[tokio::test]
@@ -2644,7 +2786,7 @@ mod tests {
         mock_item(&mock, attachment("ATTACHCD"));
         mock_item(&mock, item("PARENTAB", 1, "book", "Not an attachment"));
         let error = server.read_resource_uri("laboro://attachments/ATTACHCD/pages/1").await.expect_err("miss");
-        assert_eq!(error.code, ErrorCode::RESOURCE_NOT_FOUND);
+        assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
         assert!(error.message.contains("laboro index sync --item ATTACHCD"), "{}", error.message);
         assert!(!cache.path().join("mineru").exists(), "reading never writes the cache");
 
@@ -2654,7 +2796,7 @@ mod tests {
             then.ok(&Vec::<types::Item>::new()).into_inner().header(LAST_MODIFIED_VERSION_HEADER, "5");
         });
         let error = server.read_resource_uri("laboro://attachments/PARENTAB/document").await.expect_err("no PDF");
-        assert_eq!(error.code, ErrorCode::RESOURCE_NOT_FOUND);
+        assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
         assert!(error.message.contains("no PDF"), "{}", error.message);
     }
 
@@ -2757,7 +2899,11 @@ mod tests {
 
             let first = structured_json(&server.zotero_search_items(search(0)).await.expect("first page"));
             assert_eq!(first["items"][0]["key"], "HERE3333");
-            assert_eq!(first["items"][0]["collections"], json!(["CHAP2222"]), "Other is outside the scope");
+            assert_eq!(
+                first["items"][0]["collections"],
+                json!([{"key": "CHAP2222", "name": "Chapter 2"}]),
+                "Other is outside the scope"
+            );
             assert_eq!((first["page"]["total"].clone(), first["page"]["next_offset"].clone()), (json!(2), json!(1)));
             let second = structured_json(&server.zotero_search_items(search(1)).await.expect("second page"));
             assert_eq!(second["items"][0]["key"], "HERE2222");
@@ -2768,7 +2914,7 @@ mod tests {
                 serde_json::from_value(json!({"query": {"text": "paper"}, "filters": {"collection_key": "ELSE2222"}}))
                     .expect("params");
             let error = server.zotero_search_items(Parameters(other)).await.expect_err("outside");
-            assert_eq!(error.code, ErrorCode::RESOURCE_NOT_FOUND);
+            assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
         }
 
         #[tokio::test]
@@ -2788,15 +2934,15 @@ mod tests {
             };
             assert_eq!(keys("items", "key"), [json!("HERE2222"), json!("HERE4444")]);
             assert_eq!(keys("partial_failures", "target"), [json!("AWAY2222"), json!("AWAY3333")]);
-            assert!(json["warnings"].as_array().is_some_and(Vec::is_empty), "{json}");
+            assert!(json.get("warnings").is_none(), "{json}");
 
             let error = server
-                .zotero_read_document(Parameters(read_params("AWAY3333", DocumentPart::Metadata)))
+                .zotero_read_document(Parameters(read_params("AWAY3333", DocumentPart::Fulltext)))
                 .await
                 .expect_err("outside");
-            assert_eq!(error.code, ErrorCode::RESOURCE_NOT_FOUND);
+            assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
             let error = server.read_resource_uri("laboro://items/AWAY2222/abstract").await.expect_err("outside");
-            assert_eq!(error.code, ErrorCode::RESOURCE_NOT_FOUND);
+            assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
 
             let tree = structured_json(
                 &server.zotero_list_collections(Parameters(ListCollectionsParams::default())).await.expect("tree"),
@@ -3078,7 +3224,7 @@ mod tests {
             assert_eq!(preview["results"][1]["status"], "invalid");
             assert_eq!(preview["partial_failures"][0]["target"], "nonsense");
             assert!(preview["warnings"][0].as_str().expect("hint").contains("add: true"));
-            assert_eq!(preview["context"]["source"], "local-api");
+            assert!(preview.get("context").is_none(), "a preview has no write context: {preview}");
             assert_eq!(create.calls(), 0, "a preview writes nothing");
             assert_eq!(cached_entries(cache.path()), 1);
 

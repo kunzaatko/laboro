@@ -4,7 +4,7 @@ expression: definition
 ---
 {
   "name": "zotero_read_document",
-  "description": "Read a PDF attachment step by step, cheapest first. `part`: `outline` (the heading tree with every section's position, pages, size in tokens and characters and its images, tables and equations, plus the size of the whole document and of Zotero's full text; no body text), `section` (one section by its outline position in `section`, e.g. `2.3`: its own text and the summaries of its subsections), `pages` (`pages.start` to `pages.end`, 1-based), `document` (the whole extracted Markdown), `fulltext` (Zotero's own full text) or `metadata` (the attachment record). A search hit's `section` URI (`.../sections/{position}`) ends in the position to pass. Images appear as laboro:// links you can read as resources. A long text is cut at a paragraph and ends with a notice: read on with the returned `next_offset` as `offset`. `attachment_key` may be a regular item's key to read its first PDF. Extracted parts need `laboro index sync` to have run.",
+  "description": "Read a PDF attachment step by step, cheapest first, by `attachment_key` and `part`: `outline` (every section's position, pages and size in tokens and characters, its images, tables and equations, and the size of the whole document and of Zotero's full text; no body text), `section` (one section by its outline position, e.g. `2.3`: its own text and its subsections' summaries; a hit's `section` URI ends in it), `pages` (`pages.start` to `pages.end`), `document` (the whole extracted Markdown) or `fulltext` (Zotero's full text). `attachment_key` may be a regular item's key to read its first PDF. Instead, `uri` reads any laboro:// URI as given by a hit, an outline, an image link in returned Markdown or a description (documentation, facets, abstracts); images come back as image content. A long text is cut at a paragraph and ends with how to read on. Extracted parts need `laboro index sync` to have run.",
   "inputSchema": {
     "$defs": {
       "DocumentPart": {
@@ -34,11 +34,6 @@ expression: definition
             "const": "fulltext",
             "description": "Zotero's own full text of the PDF.",
             "type": "string"
-          },
-          {
-            "const": "metadata",
-            "description": "The attachment record (file name, content type, md5, parent item).",
-            "type": "string"
           }
         ]
       },
@@ -49,7 +44,7 @@ expression: definition
           "end": {
             "description": "Defaults to `start`.",
             "format": "uint32",
-            "minimum": 0,
+            "minimum": 1,
             "type": [
               "integer",
               "null"
@@ -57,7 +52,7 @@ expression: definition
           },
           "start": {
             "format": "uint32",
-            "minimum": 0,
+            "minimum": 1,
             "type": "integer"
           }
         },
@@ -71,8 +66,12 @@ expression: definition
     "additionalProperties": false,
     "properties": {
       "attachment_key": {
-        "description": "An attachment key, or a regular item's key to read its first PDF attachment.",
-        "type": "string"
+        "default": null,
+        "description": "An attachment key, or a regular item's key to read its first PDF attachment; with `part`.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "offset": {
         "default": 0,
@@ -93,7 +92,16 @@ expression: definition
         "description": "`part = pages`: the pages to read."
       },
       "part": {
-        "$ref": "#/$defs/DocumentPart"
+        "anyOf": [
+          {
+            "$ref": "#/$defs/DocumentPart"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "What to read of the attachment; with `attachment_key`."
       },
       "section": {
         "description": "`part = section`: the position in the outline's heading tree (`2.3` is the third subsection of\nthe second section; `0` is the text before the first heading), not the printed number.",
@@ -101,12 +109,16 @@ expression: definition
           "string",
           "null"
         ]
+      },
+      "uri": {
+        "default": null,
+        "description": "Instead of `attachment_key` and `part`: a `laboro://` URI as given by a hit, an outline, a\nreturned image link or a tool description (documentation, facets, abstracts, images).\nA cut text ends with the URI to read on.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
-    "required": [
-      "attachment_key",
-      "part"
-    ],
     "type": "object"
   },
   "outputSchema": {
@@ -138,16 +150,11 @@ expression: definition
             "const": "fulltext",
             "description": "Zotero's own full text of the PDF.",
             "type": "string"
-          },
-          {
-            "const": "metadata",
-            "description": "The attachment record (file name, content type, md5, parent item).",
-            "type": "string"
           }
         ]
       },
       "DocumentRead": {
-        "description": "Which part of which attachment was read, and where the text continues.",
+        "description": "What was read, and where the text continues.",
         "properties": {
           "attachment_key": {
             "description": "The attachment read (a regular item's key reads its first PDF); absent when none was found.",
@@ -169,10 +176,20 @@ expression: definition
             "description": "The character the returned text starts at.",
             "format": "uint",
             "minimum": 0,
-            "type": "integer"
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "part": {
-            "$ref": "#/$defs/DocumentPart"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/DocumentPart"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "text": {
             "description": "The text read, as Markdown; absent when nothing was read.",
@@ -185,18 +202,23 @@ expression: definition
             "description": "Characters of the part's whole text.",
             "format": "uint",
             "minimum": 0,
-            "type": "integer"
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "uri": {
+            "description": "A `uri` read: the URI.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
-        "required": [
-          "part",
-          "total_chars",
-          "offset"
-        ],
         "type": "object"
       },
       "LibraryIdentity": {
-        "description": "Active Zotero library identity for tool-result `context`.\n\nCanonical library identity shared by the driver and the MCP result\nenvelopes; serialized with the `type`/`id` wire shape required by the\n`context` contract.",
+        "description": "The Zotero library: `type` (`users` or `groups`) and `id`.",
         "properties": {
           "id": {
             "description": "Library ID (numeric user ID or group ID).",
@@ -237,14 +259,14 @@ expression: definition
         "type": "object"
       },
       "ToolContext": {
-        "description": "Execution context included in every tool result.\n\nCarries the active library identity, the backend source used, and the\nmost relevant Zotero version context. Satisfies the spec requirement:\n\"context SHALL include at least library.type, library.id, source, and\nlibrary_version when available.\"",
+        "description": "Where a write went: the library, the API written to and the library version after it.",
         "properties": {
           "library": {
             "$ref": "#/$defs/LibraryIdentity",
             "description": "The active Zotero library identity."
           },
           "library_version": {
-            "description": "The Zotero library version from `Last-Modified-Version`, when available.\nForward this as `If-Unmodified-Since-Version` on subsequent writes.",
+            "description": "The library version after the write, when Zotero reports it.",
             "format": "int64",
             "type": [
               "integer",
@@ -252,7 +274,7 @@ expression: definition
             ]
           },
           "source": {
-            "description": "The backend source: `\"local-api\"` (reads) or `\"web-api\"` (writes).",
+            "description": "The API written to: `local-api` or `web-api`.",
             "type": "string"
           }
         },
@@ -267,21 +289,28 @@ expression: definition
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
       "context": {
-        "$ref": "#/$defs/ToolContext",
-        "description": "Execution context (library, source, version)."
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ToolContext"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Writes only: where the write went."
       },
       "document": {
         "$ref": "#/$defs/DocumentRead"
       },
       "partial_failures": {
-        "description": "Partial failures for items or operations that did not succeed.",
+        "description": "Items or operations that did not succeed.",
         "items": {
           "$ref": "#/$defs/PartialFailure"
         },
         "type": "array"
       },
       "summary": {
-        "description": "Short text summary suitable for MCP `content`.",
+        "description": "What the call did, in one line.",
         "type": "string"
       },
       "warnings": {
@@ -294,9 +323,6 @@ expression: definition
     },
     "required": [
       "summary",
-      "context",
-      "warnings",
-      "partial_failures",
       "document"
     ],
     "type": "object"

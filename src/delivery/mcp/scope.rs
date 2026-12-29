@@ -102,7 +102,7 @@ impl ZoteroLibraryTools {
 
 /// Hides the collections outside the scope from an item's summary and fields.
 pub(super) fn hide_outside(summary: &mut ItemSummary, set: &ScopeSet) {
-    summary.collections.retain(|key| set.has_collection(key));
+    summary.collections.retain(|collection| set.has_collection(&collection.key));
     if let Some(Value::Array(collections)) = summary.fields.as_mut().and_then(|fields| fields.get_mut("collections")) {
         collections.retain(|key| key.as_str().is_some_and(|key| set.has_collection(key)));
     }

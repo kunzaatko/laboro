@@ -160,10 +160,10 @@ knows when to prefer which tool.
 | `zotero_get_items` | Many items by key in one call, with optional expansions (full fields, notes, attachment records, Zotero full text). |
 | `zotero_list_collections` | The whole collection tree (key, name, item count, subcollections), or the subtree of `parent`. |
 | `zotero_list_tags` | Tags, with filters; pages like the search. |
-| `zotero_read_document` | One part of a PDF attachment: `outline`, `section`, `pages`, `document`, `fulltext` or `metadata`. See [Reading documents](#reading-documents). |
+| `zotero_read_document` | One part of a PDF attachment (`outline`, `section`, `pages`, `document`, `fulltext`), or any `laboro://` URI. See [Reading documents](#reading-documents). |
 
 Search results and `zotero_get_items` summarize each item: key, citation key,
-title, creators, year, type, DOI, collections, tags, its PDF attachments (with
+title, creators, year, type, DOI, collections (key and name), tags, its PDF attachments (with
 the page count and outline URI when the PDF is extracted) and its
 `zotero://select` link.
 
@@ -245,7 +245,7 @@ that API, so a retry reads the version from there.
 ## Resources
 
 The server also serves MCP resources, which a client reads with
-`resources/read`:
+`resources/read` and a model with `zotero_read_document` (`uri`):
 
 | URI | Content |
 |---|---|
@@ -263,7 +263,7 @@ The server also serves MCP resources, which a client reads with
 | `laboro://attachments/{attachment_key}/fulltext` | Zotero's own full text of the attachment |
 | `laboro://attachments/{attachment_key}/images/{name}` | an image extracted from the document |
 
-Search hits list the page and image URIs of their passage in `resources` and
+Search hits list the image URIs of their passage in `resources` (and its pages, with `detail: full`) and
 the section that holds it in `section`, and `zotero://` links that open the
 item and its pages in Zotero desktop in `links` (see
 [Zotero desktop links](search.md#zotero-desktop-links)). The attachment
@@ -274,9 +274,10 @@ document that is not there, run `laboro index sync --item <key>` first.
 
 A model reads a paper in layers and sees the cost of each step before it takes
 it. `zotero_read_document` and the attachment resources return the same text,
-so clients that do not let the model read resources lose nothing.
+and the tool also reads any resource by its `uri` (images as image content), so
+clients that do not let the model read resources lose nothing.
 
-1. A search hit names its section (`section`) and pages (`resources`); a
+1. A search hit names its section (`section`) and pages (`pages`); a
    document hit lists the item's PDFs with their outline URI (`attachments`).
 2. The **outline** lists every section by its position in the heading tree
    (`2.3` is the third subsection of the second section; `0` is the text

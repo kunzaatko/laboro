@@ -344,11 +344,7 @@ pub enum DriverError {
     Read(#[from] ReadError),
 }
 
-/// Active Zotero library identity for tool-result `context`.
-///
-/// Canonical library identity shared by the driver and the MCP result
-/// envelopes; serialized with the `type`/`id` wire shape required by the
-/// `context` contract.
+/// The Zotero library: `type` (`users` or `groups`) and `id`.
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub struct LibraryIdentity {
     /// Library type: `"users"` or `"groups"`.

@@ -4,7 +4,7 @@ expression: definition
 ---
 {
   "name": "zotero_lookup_identifier",
-  "description": "Look up DOIs, ISBNs, PMIDs or arXiv IDs with Zotero's translators (the translation server) and optionally add them to the library. `add` defaults to false: nothing is written, and each result carries the translated item data (`item`) and whether the library already has it. With `add: true`, identifiers not yet in the library are created (in `collections`, with `tags`); one the library already holds is not created unless `allow_duplicate` is true. Result statuses: `found` (translated, not in the library; `add: true` would create it), `added` (created; `key` is the new item), `duplicate` (the library has it; `key` is the existing item), `not_found` (no metadata found), `invalid` (not a recognised identifier; nothing was sent), `failed` (see `message`). Child notes such as the arXiv comment are returned in `notes` but never created. Each new item also gets an open-access PDF when one is known (Zotero's open-access resolver for a DOI, arXiv for an arXiv ID); `pdf.status` is `would_attach` (preview; `version` and `url` say which PDF), `attached` (`key` is the attachment), `none_found` or `failed`. A PDF that cannot be attached never undoes the item. Writes go to the local Zotero API when Zotero 10 or later runs and Laboro may write there (the first write may wait until the user allows Laboro in a Zotero prompt; if the user denies it, the call fails and nothing is written), else to the web API; `context.source` names the API written to. Answers are cached for 7 days, so a preview followed by `add: true` looks each identifier up once; `refresh: true` asks the translation server again. Translators can return wrong or malformed metadata: review it before adding.",
+  "description": "Look up DOIs, ISBNs, PMIDs or arXiv IDs with Zotero's translators (the translation server) and optionally add them to the library. `add` defaults to false: nothing is written, and each result carries the translated item data (`item`) and whether the library already has it. With `add: true`, identifiers not yet in the library are created (in `collections`, with `tags`); one the library already holds is not created unless `allow_duplicate` is true. Result statuses: `found` (translated, not in the library; `add: true` would create it), `added` (created; `key` is the new item), `duplicate` (the library has it; `key` is the existing item), `not_found` (no metadata found), `invalid` (not a recognised identifier; nothing was sent), `failed` (see `message`). Child notes such as the arXiv comment are returned in `notes` but never created. Each new item also gets an open-access PDF when one is known (Zotero's open-access resolver for a DOI, arXiv for an arXiv ID); `pdf.status` is `would_attach` (preview; `version` and `url` say which PDF), `attached` (`key` is the attachment), `none_found` or `failed`. A PDF that cannot be attached never undoes the item. `context.source` names the API written to; the first local write may wait until the user allows Laboro in Zotero, and a denial writes nothing. Answers are cached for 7 days, so a preview followed by `add: true` looks each identifier up once; `refresh: true` asks the translation server again. Translators can return wrong or malformed metadata: review it before adding.",
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,
@@ -56,7 +56,7 @@ expression: definition
   "outputSchema": {
     "$defs": {
       "LibraryIdentity": {
-        "description": "Active Zotero library identity for tool-result `context`.\n\nCanonical library identity shared by the driver and the MCP result\nenvelopes; serialized with the `type`/`id` wire shape required by the\n`context` contract.",
+        "description": "The Zotero library: `type` (`users` or `groups`) and `id`.",
         "properties": {
           "id": {
             "description": "Library ID (numeric user ID or group ID).",
@@ -145,7 +145,7 @@ expression: definition
         "type": "object"
       },
       "LookupStatus": {
-        "description": "Status of one identifier of [`lookup`].",
+        "description": "Status of one identifier.",
         "oneOf": [
           {
             "const": "found",
@@ -285,14 +285,14 @@ expression: definition
         "type": "string"
       },
       "ToolContext": {
-        "description": "Execution context included in every tool result.\n\nCarries the active library identity, the backend source used, and the\nmost relevant Zotero version context. Satisfies the spec requirement:\n\"context SHALL include at least library.type, library.id, source, and\nlibrary_version when available.\"",
+        "description": "Where a write went: the library, the API written to and the library version after it.",
         "properties": {
           "library": {
             "$ref": "#/$defs/LibraryIdentity",
             "description": "The active Zotero library identity."
           },
           "library_version": {
-            "description": "The Zotero library version from `Last-Modified-Version`, when available.\nForward this as `If-Unmodified-Since-Version` on subsequent writes.",
+            "description": "The library version after the write, when Zotero reports it.",
             "format": "int64",
             "type": [
               "integer",
@@ -300,7 +300,7 @@ expression: definition
             ]
           },
           "source": {
-            "description": "The backend source: `\"local-api\"` (reads) or `\"web-api\"` (writes).",
+            "description": "The API written to: `local-api` or `web-api`.",
             "type": "string"
           }
         },
@@ -315,11 +315,18 @@ expression: definition
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
       "context": {
-        "$ref": "#/$defs/ToolContext",
-        "description": "Execution context (library, source, version)."
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ToolContext"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Writes only: where the write went."
       },
       "partial_failures": {
-        "description": "Partial failures for items or operations that did not succeed.",
+        "description": "Items or operations that did not succeed.",
         "items": {
           "$ref": "#/$defs/PartialFailure"
         },
@@ -332,7 +339,7 @@ expression: definition
         "type": "array"
       },
       "summary": {
-        "description": "Short text summary suitable for MCP `content`.",
+        "description": "What the call did, in one line.",
         "type": "string"
       },
       "warnings": {
@@ -345,9 +352,6 @@ expression: definition
     },
     "required": [
       "summary",
-      "context",
-      "warnings",
-      "partial_failures",
       "results"
     ],
     "type": "object"

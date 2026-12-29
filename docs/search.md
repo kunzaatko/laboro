@@ -250,6 +250,7 @@ a BM25 vector is composed like a dense one's, so a chunk-level BM25 vector with
 | `profile` | one of the configured profile names | Defaults to `[retrieval].default`. |
 | `filter` | a filter object | Restricts the search; see [Filters](#filters). |
 | `include_bibliography` | boolean, default false | Also return reference lists, which are excluded otherwise because they rarely answer a question. |
+| `detail` | `concise` (default) or `full` | `full` adds each hit's `references` and page URIs. |
 
 ### Filters
 
@@ -327,9 +328,11 @@ Each hit has:
   by the target of its kind), `page`, and for figures and tables the `image`
   resource URI;
 - `references`: equations, figures and tables elsewhere in the document that the
-  text cites ("Eq. (3)", "Figure 2"), with their LaTeX or caption and page;
-- `resources`: `laboro://` URIs of the hit's pages (as Markdown) and images,
-  readable through MCP `resources/read`;
+  text cites ("Eq. (3)", "Figure 2"), with their LaTeX or caption and page
+  (over MCP only with `detail: full`);
+- `resources`: `laboro://` URIs of the hit's images and pages (over MCP the pages
+  only with `detail: full`), readable with `zotero_read_document` (`uri`) or
+  `resources/read`;
 - `section`: the `laboro://` URI of the section that holds the passage, when
   its extraction is cached (chunk hits);
 - `attachments`: the item's PDF attachments with the URI of their outline

@@ -4,11 +4,11 @@ expression: definition
 ---
 {
   "name": "zotero_write_attachments",
-  "description": "Batch attachment operations: attach file, replace file, trash. Writes go to the local Zotero API when Zotero 10 or later runs and Laboro may write there (files are stored by Zotero itself), else to the web API (files go to Zotero storage); `context.source` names the API written to. Laboro reads each attachment's current version itself; a `conflict` outcome means it changed while it was written: retry. The first local write may wait until the user allows Laboro in a Zotero prompt; if the user denies it, the call fails and nothing is written.",
+  "description": "Attach local files to items, replace an attachment's file, or trash attachments, in one batch. Laboro supplies object versions itself; a `conflict` outcome means the object changed while it was written: read it and retry. `context.source` names the API written to; the first local write may wait until the user allows Laboro in Zotero, and a denial writes nothing.",
   "inputSchema": {
     "$defs": {
       "AttachmentOperation": {
-        "description": "Discriminated batch operation for `zotero_write_attachments`.",
+        "description": "One attachment operation, chosen by `op`.",
         "oneOf": [
           {
             "properties": {
@@ -80,16 +80,16 @@ expression: definition
       },
       "WriteOptions": {
         "additionalProperties": false,
-        "description": "Common write options for batch operations.",
+        "description": "Options for a batch.",
         "properties": {
           "atomic": {
             "default": false,
-            "description": "If true, stop on first error and discard remaining operations.\n\nThe Zotero web API does not support multi-object transactions, so true\natomicity (all-or-nothing rollback) is impossible. `atomic` is the\npractical equivalent: stop on first error so the caller knows exactly\nwhich operations were applied and which were not attempted.",
+            "description": "Stop at the first failed operation; the operations before it stay written.",
             "type": "boolean"
           },
           "dry_run": {
             "default": false,
-            "description": "If true, validate operations but do not execute them.",
+            "description": "Validate the operations without writing.",
             "type": "boolean"
           }
         },
@@ -124,7 +124,7 @@ expression: definition
   "outputSchema": {
     "$defs": {
       "LibraryIdentity": {
-        "description": "Active Zotero library identity for tool-result `context`.\n\nCanonical library identity shared by the driver and the MCP result\nenvelopes; serialized with the `type`/`id` wire shape required by the\n`context` contract.",
+        "description": "The Zotero library: `type` (`users` or `groups`) and `id`.",
         "properties": {
           "id": {
             "description": "Library ID (numeric user ID or group ID).",
@@ -165,14 +165,14 @@ expression: definition
         "type": "object"
       },
       "ToolContext": {
-        "description": "Execution context included in every tool result.\n\nCarries the active library identity, the backend source used, and the\nmost relevant Zotero version context. Satisfies the spec requirement:\n\"context SHALL include at least library.type, library.id, source, and\nlibrary_version when available.\"",
+        "description": "Where a write went: the library, the API written to and the library version after it.",
         "properties": {
           "library": {
             "$ref": "#/$defs/LibraryIdentity",
             "description": "The active Zotero library identity."
           },
           "library_version": {
-            "description": "The Zotero library version from `Last-Modified-Version`, when available.\nForward this as `If-Unmodified-Since-Version` on subsequent writes.",
+            "description": "The library version after the write, when Zotero reports it.",
             "format": "int64",
             "type": [
               "integer",
@@ -180,7 +180,7 @@ expression: definition
             ]
           },
           "source": {
-            "description": "The backend source: `\"local-api\"` (reads) or `\"web-api\"` (writes).",
+            "description": "The API written to: `local-api` or `web-api`.",
             "type": "string"
           }
         },
@@ -210,7 +210,7 @@ expression: definition
         "type": "object"
       },
       "WriteOutcome": {
-        "description": "Per-operation outcome from a batch write.\n\nSerialized as-is into the MCP write-tool `results`; `error_message` is\nreported through `partial_failures` instead.",
+        "description": "The outcome of one operation of a batch.",
         "properties": {
           "conflict": {
             "anyOf": [
@@ -224,7 +224,7 @@ expression: definition
             "description": "Conflict details, when `status` is `Conflict`."
           },
           "new_version": {
-            "description": "The new version from `Last-Modified-Version`, on success.",
+            "description": "The object's version after the write, on success.",
             "format": "int64",
             "type": [
               "integer",
@@ -280,11 +280,18 @@ expression: definition
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
       "context": {
-        "$ref": "#/$defs/ToolContext",
-        "description": "Execution context (library, source, version)."
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ToolContext"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Writes only: where the write went."
       },
       "partial_failures": {
-        "description": "Partial failures for items or operations that did not succeed.",
+        "description": "Items or operations that did not succeed.",
         "items": {
           "$ref": "#/$defs/PartialFailure"
         },
@@ -298,7 +305,7 @@ expression: definition
         "type": "array"
       },
       "summary": {
-        "description": "Short text summary suitable for MCP `content`.",
+        "description": "What the call did, in one line.",
         "type": "string"
       },
       "warnings": {
@@ -311,9 +318,6 @@ expression: definition
     },
     "required": [
       "summary",
-      "context",
-      "warnings",
-      "partial_failures",
       "results"
     ],
     "type": "object"

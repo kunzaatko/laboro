@@ -121,24 +121,22 @@ macro_rules! contract_dto {
 }
 
 contract_dto! {
-    /// A Zotero item with its full metadata, serialized identically to the
-    /// Zotero API item JSON.
+    /// A Zotero item record, as the Zotero API returns it.
     pub struct Item(zotero_web::types::Item);
 }
 
 contract_dto! {
-    /// A Zotero collection, serialized identically to the Zotero API response.
+    /// A Zotero collection record, as the Zotero API returns it.
     pub struct Collection(zotero_web::types::Collection);
 }
 
 contract_dto! {
-    /// A Zotero tag, serialized identically to the Zotero API response.
+    /// A tag, as the Zotero API returns it.
     pub struct Tag(zotero_web::types::Tag);
 }
 
 contract_dto! {
-    /// Full-text content for an attachment, serialized identically to the
-    /// Zotero API full-text response.
+    /// An attachment's Zotero full text, as the Zotero API returns it.
     pub struct FulltextContent(zotero_web::types::FulltextContent);
 }
 
@@ -173,10 +171,7 @@ pub struct ItemBundle {
     pub fulltext: Option<FulltextContent>,
 }
 
-/// Full-text retrieval mode for `zotero_get_items`.
-///
-/// Controls how much full-text content is returned when `include.fulltext`
-/// is set to a non-`none` value.
+/// How much of Zotero's full text to return.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FulltextMode {
@@ -214,10 +209,7 @@ pub struct WriteConflict {
     pub retryable: bool,
 }
 
-/// Per-operation outcome from a batch write.
-///
-/// Serialized as-is into the MCP write-tool `results`; `error_message` is
-/// reported through `partial_failures` instead.
+/// The outcome of one operation of a batch.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct WriteOutcome {
     /// The operation discriminator (e.g. `"create_item"`, `"patch_item"`).
@@ -226,7 +218,7 @@ pub struct WriteOutcome {
     pub status: WriteOutcomeStatus,
     /// The primary target key for this operation, when one exists.
     pub target_key: Option<String>,
-    /// The new version from `Last-Modified-Version`, on success.
+    /// The object's version after the write, on success.
     pub new_version: Option<i64>,
     /// Conflict details, when `status` is `Conflict`.
     pub conflict: Option<WriteConflict>,
@@ -369,32 +361,29 @@ pub struct WriteResult {
 // the Zotero service from MCP request models. The MCP layer re-uses the same
 // types as its tool input schemas (serialization is identical).
 
-/// Common write options for batch operations.
+/// Options for a batch.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WriteOptions {
-    /// If true, stop on first error and discard remaining operations.
-    ///
-    /// The Zotero web API does not support multi-object transactions, so true
-    /// atomicity (all-or-nothing rollback) is impossible. `atomic` is the
-    /// practical equivalent: stop on first error so the caller knows exactly
-    /// which operations were applied and which were not attempted.
+    /// Stop at the first failed operation; the operations before it stay written.
     #[serde(default)]
     pub atomic: bool,
-    /// If true, validate operations but do not execute them.
+    /// Validate the operations without writing.
     #[serde(default)]
     pub dry_run: bool,
 }
 
-/// A relation reference for write operations.
+/// A relation between items.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Relation {
+    /// The relation, e.g. `dc:relation` (related items) or `owl:sameAs`.
     pub predicate: String,
+    /// The related item's URI, e.g. `http://zotero.org/users/123/items/ABCD2345`.
     pub target: String,
 }
 
-/// Field-level patch changes for items.
+/// The fields to change.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PatchChanges {
@@ -403,11 +392,15 @@ pub struct PatchChanges {
     pub fields: serde_json::Value,
 }
 
-/// Discriminated batch operation for `zotero_write_items`.
+/// One item operation, chosen by `op`.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ItemOperation {
     CreateItem {
+        /// Zotero item JSON: `itemType` and the fields of that type, e.g. `{"itemType":
+        /// "journalArticle", "title": "…", "creators": [{"creatorType": "author", "firstName":
+        /// "Ada", "lastName": "Lovelace"}], "date": "1843", "collections": ["KEY"]}`.
+        /// `laboro://docs/zotero/item-types/{item_type}/fields` lists a type's fields.
         item: serde_json::Value,
     },
     PatchItem {
@@ -426,6 +419,7 @@ pub enum ItemOperation {
         note_key: String,
         note_html: String,
     },
+    /// Adds and removes tags, or replaces them all with `set`.
     UpdateTags {
         item_key: String,
         add: Option<Vec<String>>,
@@ -437,6 +431,7 @@ pub enum ItemOperation {
         add: Option<Vec<Relation>>,
         remove: Option<Vec<Relation>>,
     },
+    /// Adds the item to and removes it from collections (by key), or replaces them all with `set`.
     UpdateCollections {
         item_key: String,
         add: Option<Vec<String>>,
@@ -445,7 +440,7 @@ pub enum ItemOperation {
     },
 }
 
-/// Discriminated batch operation for `zotero_write_collections`.
+/// One collection operation, chosen by `op`.
 #[allow(clippy::enum_variant_names)]
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -467,7 +462,7 @@ pub enum CollectionOperation {
     },
 }
 
-/// Discriminated batch operation for `zotero_write_attachments`.
+/// One attachment operation, chosen by `op`.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum AttachmentOperation {

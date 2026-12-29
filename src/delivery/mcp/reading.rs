@@ -139,15 +139,12 @@ pub(crate) enum Part {
     Document,
     /// Zotero's full text.
     Fulltext,
-    /// The attachment record.
-    Metadata,
 }
 
 /// The attachment a key reads.
 pub(crate) struct Resolved {
     pub(crate) key: String,
     pub(crate) md5: Option<String>,
-    pub(crate) item: Item,
 }
 
 /// The full text of a part, or why there is none (a normal state, such as no PDF or no Zotero full
@@ -369,7 +366,7 @@ fn blocking_error(error: tokio::task::JoinError) -> McpError {
 /// Maps a cache failure; a missing entry suggests running the index.
 pub(super) fn cache_error(attachment: &str, error: CacheError) -> McpError {
     match error {
-        CacheError::Io(io) if io.kind() == std::io::ErrorKind::NotFound => McpError::resource_not_found(
+        CacheError::Io(io) if io.kind() == std::io::ErrorKind::NotFound => McpError::invalid_params(
             format!(
                 "attachment {attachment} has no cached extraction; run `laboro index sync --item {attachment}` \
                  (reads never trigger extraction)"
@@ -377,7 +374,7 @@ pub(super) fn cache_error(attachment: &str, error: CacheError) -> McpError {
             None,
         ),
         CacheError::MissingMember(name) => {
-            McpError::resource_not_found(format!("the extraction of {attachment} has no {name}"), None)
+            McpError::invalid_params(format!("the extraction of {attachment} has no {name}"), None)
         }
         other => McpError::internal_error(format!("cached extraction of {attachment} is unusable: {other}"), None),
     }
@@ -410,7 +407,6 @@ impl ZoteroLibraryTools {
             return Ok(Ok(Resolved {
                 key: key.to_owned(),
                 md5,
-                item,
             }));
         }
         let children = svc.attachment_children(key).await.map_err(super::tools::map_read_error)?.data;
@@ -418,11 +414,9 @@ impl ZoteroLibraryTools {
         let Some(pdf) = super::summary::pdf_attachments(&children).into_iter().next() else {
             return Ok(Err(format!("item {key} ({}) has no PDF attachment", item.data.item_type)));
         };
-        let item = children.into_iter().find(|child| child.key == pdf.key).unwrap_or(item);
         Ok(Ok(Resolved {
             key: pdf.key,
             md5: pdf.md5,
-            item,
         }))
     }
 
@@ -542,8 +536,6 @@ impl ZoteroLibraryTools {
     pub(super) async fn part_text(&self, attachment: &Resolved, part: &Part) -> Result<PartText, McpError> {
         let key = attachment.key.as_str();
         let text = match part {
-            Part::Metadata => serde_json::to_string_pretty(&attachment.item)
-                .map_err(|error| McpError::internal_error(format!("item {key} is not serializable: {error}"), None))?,
             Part::Fulltext => match self.zotero_fulltext(key).await? {
                 Some(text) => text,
                 None => {
@@ -562,7 +554,7 @@ impl ZoteroLibraryTools {
             Part::Section(position) => {
                 let extraction = self.extraction(attachment).await?;
                 section_markdown(key, &extraction, position).ok_or_else(|| {
-                    McpError::resource_not_found(
+                    McpError::invalid_params(
                         format!(
                             "attachment {key} has no section {position:?}; read the outline ({}) for the positions",
                             resource_uri::outline_uri(key)
@@ -574,7 +566,7 @@ impl ZoteroLibraryTools {
             Part::Pages(start, end) => {
                 let extraction = self.extraction(attachment).await?;
                 pages_markdown(&extraction, *start, *end)
-                    .map_err(|message| McpError::resource_not_found(format!("{key}: {message}"), None))?
+                    .map_err(|message| McpError::invalid_params(format!("{key}: {message}"), None))?
             }
             Part::Document => self.extraction(attachment).await?.markdown.clone(),
         };

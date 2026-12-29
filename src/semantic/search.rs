@@ -115,8 +115,8 @@ pub(crate) struct SearchHit {
     /// matched the query, best first; they are why the chunk was returned.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub matched: Vec<MatchedElement>,
-    /// MCP resource URIs for the hit's pages (Markdown text) and images; empty without an
-    /// attachment key. Read them with `resources/read`.
+    /// `laboro://` URIs of the hit's images and pages (pages only with `detail: full` over MCP);
+    /// read them with `zotero_read_document` (`uri`) or `resources/read`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub resources: Vec<String>,
     /// Chunk hits over MCP: `laboro://attachments/{key}/sections/{position}`, the section that holds

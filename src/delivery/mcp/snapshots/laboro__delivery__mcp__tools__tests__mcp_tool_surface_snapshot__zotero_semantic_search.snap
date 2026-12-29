@@ -4,7 +4,7 @@ expression: definition
 ---
 {
   "name": "zotero_semantic_search",
-  "description": "Search the indexed library by meaning or keywords with a retrieval profile: returns the best matching passages (level chunk: item key, title, creators, year, pages, text; with `matched`, the equations, figures or tables of the passage that matched: LaTeX or caption, description, page and image resource) or papers (level document: item fields and abstract), as the profile defines. `profile` picks one of the configured profiles (see the server instructions and laboro://docs/semantic/retrieval-profiles); it defaults to the server's default profile. `score` comes from the profile's last stage (similarity, fused or reranker score) and compares only within one response. A profile with a relevance threshold drops weak hits: no hits with a summary saying no passage reached the threshold means the library holds nothing relevant, not a failure. `filter` restricts the search with Qdrant's filter structure over Laboro's field names (read laboro://docs/semantic/filtering for the fields and conditions), e.g. {\"must\": [{\"key\": \"year\", \"range\": {\"gte\": 2020}}]} or {\"must_not\": [{\"key\": \"tags\", \"match\": {\"value\": \"survey\"}}]}; reference lists are excluded unless include_bibliography is set. Use the returned item_key with zotero_get_items. For more context, read a chunk hit's `section` URI (the section holding the passage) or the outline of a document hit's attachment, with resources/read or zotero_read_document. Requires `laboro index sync` to have run.",
+  "description": "Search the indexed library by meaning or keywords with a retrieval profile. Use it for conceptual questions and to find passages to cite; use `zotero_search_items` for titles, authors and exact fields. Returns the best passages (level chunk: item key, title, creators, year, pages, text, and in `matched` the equations, figures or tables that matched) or papers (level document: item fields and abstract), as the profile defines. `profile` picks a configured profile (the server instructions and laboro://docs/semantic/retrieval-profiles describe them). `score` compares only within one response. A profile with a relevance threshold returns no hits when nothing is relevant: that is an answer, not a failure. `filter` restricts the search with Qdrant's filter structure over Laboro's fields (laboro://docs/semantic/filtering), e.g. {\"must\": [{\"key\": \"year\", \"range\": {\"gte\": 2020}}]}. Reference lists are left out unless `include_bibliography` is set; `detail: full` adds references and page URIs. For more context, read a chunk hit's `section` or a document hit's outline with zotero_read_document. Needs `laboro index sync` to have run.",
   "inputSchema": {
     "$defs": {
       "Bound": {
@@ -67,6 +67,14 @@ expression: definition
           }
         },
         "type": "object"
+      },
+      "HitDetail": {
+        "description": "How much of each hit `zotero_semantic_search` returns.",
+        "enum": [
+          "concise",
+          "full"
+        ],
+        "type": "string"
       },
       "IsEmptyCondition": {
         "additionalProperties": false,
@@ -289,6 +297,10 @@ expression: definition
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,
     "properties": {
+      "detail": {
+        "$ref": "#/$defs/HitDetail",
+        "description": "`concise` (default) leaves out each hit's `references` and its page URIs in `resources`\n(`laboro://attachments/{attachment_key}/pages/{page}` reads a page); `full` returns them."
+      },
       "filter": {
         "anyOf": [
           {
@@ -412,7 +424,7 @@ expression: definition
         ]
       },
       "LibraryIdentity": {
-        "description": "Active Zotero library identity for tool-result `context`.\n\nCanonical library identity shared by the driver and the MCP result\nenvelopes; serialized with the `type`/`id` wire shape required by the\n`context` contract.",
+        "description": "The Zotero library: `type` (`users` or `groups`) and `id`.",
         "properties": {
           "id": {
             "description": "Library ID (numeric user ID or group ID).",
@@ -623,7 +635,7 @@ expression: definition
             "type": "array"
           },
           "resources": {
-            "description": "MCP resource URIs for the hit's pages (Markdown text) and images; empty without an\nattachment key. Read them with `resources/read`.",
+            "description": "`laboro://` URIs of the hit's images and pages (pages only with `detail: full` over MCP);\nread them with `zotero_read_document` (`uri`) or `resources/read`.",
             "items": {
               "type": "string"
             },
@@ -672,14 +684,14 @@ expression: definition
         "type": "object"
       },
       "ToolContext": {
-        "description": "Execution context included in every tool result.\n\nCarries the active library identity, the backend source used, and the\nmost relevant Zotero version context. Satisfies the spec requirement:\n\"context SHALL include at least library.type, library.id, source, and\nlibrary_version when available.\"",
+        "description": "Where a write went: the library, the API written to and the library version after it.",
         "properties": {
           "library": {
             "$ref": "#/$defs/LibraryIdentity",
             "description": "The active Zotero library identity."
           },
           "library_version": {
-            "description": "The Zotero library version from `Last-Modified-Version`, when available.\nForward this as `If-Unmodified-Since-Version` on subsequent writes.",
+            "description": "The library version after the write, when Zotero reports it.",
             "format": "int64",
             "type": [
               "integer",
@@ -687,7 +699,7 @@ expression: definition
             ]
           },
           "source": {
-            "description": "The backend source: `\"local-api\"` (reads) or `\"web-api\"` (writes).",
+            "description": "The API written to: `local-api` or `web-api`.",
             "type": "string"
           }
         },
@@ -702,8 +714,15 @@ expression: definition
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
       "context": {
-        "$ref": "#/$defs/ToolContext",
-        "description": "Execution context (library, source, version)."
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ToolContext"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Writes only: where the write went."
       },
       "hits": {
         "description": "Matching chunks, best score first.",
@@ -713,14 +732,14 @@ expression: definition
         "type": "array"
       },
       "partial_failures": {
-        "description": "Partial failures for items or operations that did not succeed.",
+        "description": "Items or operations that did not succeed.",
         "items": {
           "$ref": "#/$defs/PartialFailure"
         },
         "type": "array"
       },
       "summary": {
-        "description": "Short text summary suitable for MCP `content`.",
+        "description": "What the call did, in one line.",
         "type": "string"
       },
       "warnings": {
@@ -733,9 +752,6 @@ expression: definition
     },
     "required": [
       "summary",
-      "context",
-      "warnings",
-      "partial_failures",
       "hits"
     ],
     "type": "object"
