@@ -36,25 +36,6 @@ The system SHALL treat Zotero-native metadata and full-text-oriented search as a
 - **WHEN** a caller requires embedding-based or semantic-search behavior
 - **THEN** the MCP directs the caller to the separate semantic-search capability rather than merging the two search modes
 
-### Requirement: Read responses SHALL preserve Zotero version context
-Every read tool SHALL return structured output that preserves relevant Zotero version context and execution context needed by downstream write or synchronization flows.
-
-At minimum, read-tool outputs SHALL include:
-
-- a short text summary in the result,
-- the active library identity,
-- the backend source used for the read,
-- the most relevant Zotero version context available for the response, and
-- warnings or truncation metadata when the full requested result cannot be returned.
-
-#### Scenario: Read response includes version information
-- **WHEN** a read operation returns a Zotero object or collection result with version headers or version fields
-- **THEN** the MCP includes that version context in the structured response context rather than discarding it
-
-#### Scenario: Read result is paginated or truncated
-- **WHEN** a search or list operation cannot return the entire logical result in one response
-- **THEN** the MCP returns pagination or truncation metadata and does not silently omit the extra results
-
 ### Requirement: Read-tool inputs SHALL use explicit domain-shaped request objects
 `zotero_search_items` SHALL take `query` (`text` required, `mode` an enum), `filters` (an object), `sort` (`field` an enum, `direction` `asc` or `desc`), `offset`, `limit` and `include`. `zotero_get_items` SHALL take a required, non-empty `item_keys` array and `include`. `include` SHALL hold explicit booleans or closed enums and SHALL NOT accept field names.
 
@@ -78,7 +59,7 @@ The tools SHALL reject unknown top-level fields. `zotero_search_items` filters: 
 - **THEN** the MCP rejects the request as invalid parameters before reading anything
 
 ### Requirement: Attachment content retrieval SHALL be first-class
-`zotero_read_document` SHALL read one `part` of an attachment: `outline`, `section`, `pages` (`{start, end}`, 1-based inclusive), `document`, `fulltext` (Zotero's full text) or `metadata` (the attachment record). It SHALL share the implementation and output of the document resources. A key of a regular item SHALL read that item's first PDF attachment; no PDF is a graceful result, not an error.
+`zotero_read_document` SHALL read one `part` of an attachment: `outline`, `section`, `pages` (`{start, end}`, 1-based inclusive), `document` or `fulltext` (Zotero's full text). It SHALL share the implementation and output of the document resources. A key of a regular item SHALL read that item's first PDF attachment; no PDF is a graceful result, not an error. Instead of `attachment_key` and `part`, it SHALL accept a `uri`: any `laboro://` resource URI, read as `resources/read` would, with an image returned as image content.
 
 #### Scenario: Caller targets an attachment directly
 - **WHEN** a caller reads `part = "section"`, `section = "2.1"` of an extracted attachment
@@ -88,16 +69,24 @@ The tools SHALL reject unknown top-level fields. `zotero_search_items` filters: 
 - **WHEN** a caller passes the key of a regular item with a PDF attachment
 - **THEN** the tool reads that PDF and names its attachment key in the result
 
+#### Scenario: Caller passes a URI
+- **WHEN** a caller passes `uri = "laboro://docs/semantic/filtering"`
+- **THEN** `document.text` holds that resource's Markdown and `document.uri` names it
+
+#### Scenario: Caller passes both forms
+- **WHEN** a caller passes `uri` with `attachment_key` or `part`
+- **THEN** the call is rejected as invalid
+
 ### Requirement: Read outputs SHALL use a common structured envelope
-Every read tool SHALL return `summary`, `context` (`library.type`, `library.id`, `source`, `library_version` when available), `warnings` and `partial_failures`, and one primary field: `items` plus `page` for `zotero_search_items`, `items` for `zotero_get_items`, `collections` for `zotero_list_collections`, `tags` plus `page` for `zotero_list_tags`, `document` for `zotero_read_document`, whose `text` holds the part's Markdown.
+Every read tool SHALL return `summary`, `warnings` and `partial_failures` when not empty, and one primary field: `items` plus `page` for `zotero_search_items`, `items` for `zotero_get_items`, `collections` for `zotero_list_collections`, `tags` plus `page` for `zotero_list_tags`, `document` for `zotero_read_document`, whose `text` holds what was read. Read results SHALL NOT carry `context`.
 
 #### Scenario: Caller reads a paginated search result
-- **WHEN** `zotero_search_items` returns one page of matches
-- **THEN** the structured output includes `summary`, `context`, `items`, `page`, `warnings` and `partial_failures`
+- **WHEN** `zotero_search_items` returns one page of matches without warnings
+- **THEN** the structured output holds `summary`, `items` and `page` only
 
 #### Scenario: Caller reads an attachment result
 - **WHEN** `zotero_read_document` returns a part
-- **THEN** the output holds `summary`, `context`, `document` (attachment key, part, total characters, offset, `next_offset` when cut, `text`), `warnings` and `partial_failures`
+- **THEN** `document` holds the attachment key, part, total characters, offset, `next_offset` when cut, and `text`
 
 ### Requirement: Read tools SHALL prefer local reads and fall back to authenticated remote reads
 The system SHALL route Zotero-native read tools through a shared read-service selection policy that selects one backend per request: it prefers a validated enabled local Zotero API path, otherwise selects an authenticated enabled web API path, and fails explicitly when neither usable path exists. It SHALL NOT retry an operation through the alternative backend after the selected backend returns an operation-level error.
@@ -144,11 +133,15 @@ The structured `context.source` field in every read-tool result SHALL identify t
 - **THEN** 30 results are returned and `next_offset` is absent
 
 ### Requirement: Item results SHALL be summaries
-Search results and `zotero_get_items` SHALL return one summary per item: key, citation key, title, creator summary, year, item type, DOI, collection keys, tag names, parent key of a child item, PDF attachments (key, title, page count when extracted, whether an extraction is cached, outline URI) and the `zotero://select` link. `include` SHALL add the full fields, notes, all attachment records and full text.
+Search results and `zotero_get_items` SHALL return one summary per item: key, citation key, title, creator summary, year, item type, DOI, collections (`key` and `name`), tag names, parent key of a child item, PDF attachments (key, title, page count when extracted, whether an extraction is cached, outline URI) and the `zotero://select` link. `include` SHALL add the full fields, notes, all attachment records and full text.
 
 #### Scenario: Summary of a paper with a PDF
 - **WHEN** an item with an extracted PDF attachment is returned
 - **THEN** its summary lists the attachment key, `extracted = true`, its page count and `laboro://attachments/{key}/sections`
+
+#### Scenario: Collection names
+- **WHEN** an item is in collection `ABCD2345` named `Thesis`
+- **THEN** its summary lists `{"key": "ABCD2345", "name": "Thesis"}`
 
 #### Scenario: Full fields on request
 - **WHEN** `zotero_get_items` is called with `include.fields = true`
@@ -197,3 +190,17 @@ A failure of a known tool SHALL be a tool result with `isError` and a text sayin
 #### Scenario: Unknown tool
 - **WHEN** a client calls a tool the server does not have
 - **THEN** the answer is a JSON-RPC error
+
+### Requirement: Every tool SHALL carry MCP annotations
+Every tool SHALL carry a `title` and the hints for its worst case: the read tools `readOnlyHint` true; the item, collection and attachment write tools `destructiveHint` true and `idempotentHint` false; `zotero_lookup_identifier` `destructiveHint` false and `idempotentHint` false; `zotero_enrich_items` `destructiveHint` false and `idempotentHint` true. `openWorldHint` SHALL be true only for the tools that call the translation server.
+
+#### Scenario: Client asks before trashing
+- **WHEN** a client lists the tools
+- **THEN** `zotero_write_items` reports `destructiveHint: true` and `zotero_get_items` `readOnlyHint: true`
+
+### Requirement: Tool schemas SHALL state their bounds
+Input schemas SHALL carry the minimums and maximums the tools enforce: `limit` of search and tag listing 1 to 100, `pages.start` and `pages.end` at least 1. Schema descriptions SHALL describe inputs to the agent, not the implementation.
+
+#### Scenario: Zero limit
+- **WHEN** a client reads the input schema of `zotero_search_items`
+- **THEN** `limit` has `minimum: 1` and `maximum: 100`

@@ -127,35 +127,11 @@ When both `set` and incremental `add` or `remove` fields are present for the sam
 ### Requirement: Write outputs SHALL report per-operation outcomes and conflicts
 The system SHALL return structured mutation outcomes for each requested operation rather than only a single top-level success string.
 
-At minimum, successful and partially successful write responses SHALL include a text summary, structured per-operation results, relevant updated version context, warnings, and partial-failure details for operations that did not succeed.
+Every write-tool structured result SHALL include `summary`, `context` and `results`, and `warnings` and `partial_failures` when not empty.
 
-Every write-tool structured result SHALL include at least:
+`context` SHALL include `library.type`, `library.id`, `source` and `library_version` when available.
 
-- `summary`
-- `context`
-- `results`
-- `warnings`
-- `partial_failures`
-
-`context` SHALL include at least:
-
-- `library.type`
-- `library.id`
-- `source`
-- `library_version` when available
-
-Each element of `results` SHALL include at least:
-
-- `op`
-- `status`
-- the primary target key for that operation when one exists
-
-When an operation succeeds, its result SHALL include `new_version` when Zotero provides updated version information.
-
-When an operation conflicts, its result SHALL include at least:
-
-- `message`
-- `retryable`
+Each element of `results` SHALL include `op`, `status` and the primary target key for that operation when one exists. When an operation succeeds, its result SHALL include `new_version` when Zotero provides updated version information. When an operation conflicts, its result SHALL include `message` and `retryable`.
 
 #### Scenario: Batch write partially succeeds
 - **WHEN** a write request contains multiple operations and at least one succeeds while another conflicts or fails validation
@@ -164,6 +140,10 @@ When an operation conflicts, its result SHALL include at least:
 #### Scenario: Caller receives a conflict outcome
 - **WHEN** one operation in a batch conflicts because its object changed while it was written
 - **THEN** that operation's structured result carries retry guidance alongside the successful results of the other operations
+
+#### Scenario: Clean write
+- **WHEN** every operation succeeds without warnings
+- **THEN** the result holds `summary`, `context` and `results` only
 
 ### Requirement: Attachment writes SHALL be first-class
 The system SHALL provide `zotero_write_attachments` as a first-class write tool for attachment/file workflows.

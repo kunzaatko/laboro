@@ -39,14 +39,14 @@ The tool SHALL add the condition `chunk.bibliography == true` as a `must_not` to
 - **THEN** no bibliography condition is added to the query
 
 ### Requirement: Hits SHALL be self-describing
-Each hit SHALL contain `score` (from the profile's last stage, comparable only within one response), `level`, `item_key`, `title`, `creators`, `year` and `item_type`. Chunk hits SHALL add `attachment_key`, `heading_path`, `pages`, `text`, `references` (omitted when empty) and, over MCP, `section`; document hits SHALL add `abstract` and, over MCP, `attachments`. The other values come from the point payload without Zotero requests.
+Each hit SHALL contain `score` (from the profile's last stage, comparable only within one response), `level`, `item_key`, `title`, `creators`, `year` and `item_type`. Chunk hits SHALL add `attachment_key`, `heading_path`, `pages`, `text`, `references` (omitted when empty, and over MCP unless `detail = "full"`) and, over MCP, `section`; document hits SHALL add `abstract` and, over MCP, `attachments`. The other values come from the point payload without Zotero requests.
 
 #### Scenario: Citing a hit
 - **WHEN** a hit is returned
 - **THEN** its `item_key` can be passed to `zotero_get_items` and its `pages` identify where the passage is
 
 #### Scenario: Hit that cites an equation
-- **WHEN** a hit's chunk refers to "Eq. (3)" defined on another page
+- **WHEN** a hit's chunk refers to "Eq. (3)" defined on another page and the search asks for `detail = "full"`
 - **THEN** the hit's `references` contains that equation's label, page and LaTeX
 
 #### Scenario: Document hit
@@ -169,3 +169,10 @@ When an embedding endpoint's or reranker's `api_key_env` variable is not set, th
 #### Scenario: The reranker key is missing
 - **WHEN** the variable of the reranker of profile `reranked` is not set
 - **THEN** `reranked` fails naming the variable, and a profile without a reranker searches
+
+### Requirement: Hit detail SHALL be selectable
+`zotero_semantic_search` SHALL accept `detail`: `concise` (default) leaves out each hit's `references` and the page URIs of its `resources`; `full` returns them. `index search` SHALL be unaffected.
+
+#### Scenario: Default detail
+- **WHEN** a search runs without `detail`
+- **THEN** no hit carries `references` or page URIs
