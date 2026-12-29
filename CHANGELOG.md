@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.26.0](https://github.com/kunzaatko/laboro/compare/v0.25.0...v0.26.0) - 2026-12-29
+
+### Features
+- *(mcp)* Annotate every tool with a title and the MCP behaviour hints by [@kunzaatko](https://github.com/kunzaatko)
+
+### Specifications
+- Archive sync-row-format, extract-row-format, finished-lanes, image-byte-limit by [@kunzaatko](https://github.com/kunzaatko)
+
 ## [0.25.0](https://github.com/kunzaatko/laboro/compare/v0.24.1...v0.25.0) - 2026-12-24
 
 ### Features
