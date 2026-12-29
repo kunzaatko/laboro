@@ -157,7 +157,7 @@ md-5 = "0.11"
 # Qdrant gRPC client (exactly 1.20.0): the only index state store. Default
 # features are off (no snapshot download); `serde` provides the JSON <-> payload
 # conversions used to write the nested point payloads.
-qdrant-client = { version = "=1.20.0", default-features = false, features = [
+qdrant-client = { version = "=1.21.0", default-features = false, features = [
   "serde",
 ] }
 
@@ -295,7 +295,7 @@ httpmock = "0.9"
 terminal_size = "0.4"
 # Checks MCP tool results against their published output schemas. Already built
 # for progenitor's code generation, without default features (no HTTP/file resolving).
-jsonschema = { version = "0.61", default-features = false }
+jsonschema = { version = "0.67", default-features = false }
 # Captures tracing output in tests via `#[traced_test]` and `logs_contain(...)`
 # so driver verification log-level/field contracts can be asserted.
 tracing-test = "0.2"
