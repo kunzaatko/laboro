@@ -369,11 +369,15 @@ Every time on the terminal display and in `index status` SHALL use one format (`
 - **THEN** its clock advances in tenths of a second
 
 ### Requirement: Plan and result rows SHALL start with a change symbol
-Every row of a plan or result (sync, rebuild, extract, their dry runs) SHALL start with `+` for something new, `~` for a change, `-` for a deletion, `=` for nothing changing and `!` for a failure, coloured green, yellow, red, dim and red on a terminal. Summary lines with `key=value` counts SHALL keep their form.
+Every row of a plan or result (sync, rebuild, extract, their dry runs) SHALL start with `+` for something new, `~` for a change, `-` for a deletion, `=` for nothing changing and `!` for a failure, coloured green, yellow, red, dim and red on a terminal. Sync rows SHALL then show the action, the index, the title (or `(untitled)`), the key and the detail. Summary lines with `key=value` counts SHALL keep their form.
 
 #### Scenario: Dry run of a changed library
 - **WHEN** a dry run plans one new attachment, one re-index, one deletion and one unchanged attachment
 - **THEN** their rows start with `+ index`, `~ reindex`, `- delete` and `= unchanged`, and the totals line is unchanged
+
+#### Scenario: A skipped attachment
+- **WHEN** a sync skips an attachment that is not an indexable PDF
+- **THEN** its row shows `skip`, the parent item's title and the attachment key in the same columns as the other rows
 
 ### Requirement: Log lines SHALL share one format on their own line
 Warnings, errors and notes SHALL be printed as a level marker (`error:`, `warning:`, `note:`) and the message, also for `tracing` events. During a progress display they SHALL be printed above it, each starting on its own line.
@@ -551,7 +555,7 @@ A stage bar whose stage sends model requests SHALL show, after its rate, what it
 - **THEN** the enrich bar shows `≥ $0.013`
 
 ### Requirement: Stage bars SHALL show whether their stage has work in hand
-Each stage bar SHALL start with a mark: a spinner while the stage has units queued or in flight (for extraction: a started attachment not yet extracted), `·` while it has none but attachments still to reach it, and `✓` once no attachment has work left for it.
+Each stage bar SHALL start with a mark: a spinner while the stage has units queued or in flight (for extraction: a started attachment not yet extracted), `·` while it has none but attachments still to reach it, and `✓` once no attachment has work left for it. A finished stage bar SHALL end with `took` and the span from its first unit's start to its last unit's end, and keep its average rate.
 
 #### Scenario: Embedding waits for enrichment
 - **WHEN** every chunked attachment is embedded and the next is still being enriched
@@ -560,6 +564,10 @@ Each stage bar SHALL start with a mark: a spinner while the stage has units queu
 #### Scenario: Stage finished
 - **WHEN** no unfinished attachment has extraction left
 - **THEN** the extract bar shows `✓`
+
+#### Scenario: Finished stage beside a running one
+- **WHEN** enrichment has answered every request in 2 s and embedding still runs
+- **THEN** the enrich bar shows `✓`, its average rate and `took 2.0s`, and the embed bar its time left
 
 ### Requirement: Every run SHALL reach an overall estimate
 Every path through a run SHALL lead to an overall estimate. A stage whose units have all come from the caches, with no request sent, SHALL be taken to need no time for its remaining units until a request is measured. An embedding endpoint with no measured request SHALL use the embedding stage's mean time per chunk. An attachment parsing for longer than its pages measure SHALL count as due now rather than remove the extraction estimate. Finished and failed attachments SHALL leave the estimate.
@@ -656,3 +664,17 @@ Sync SHALL compare each indexed attachment's `index.space` with the index's curr
 #### Scenario: Same model under another name
 - **WHEN** the endpoint's model changes to `{ id = "m:flex", cache_as = "m" }` from `m`
 - **THEN** the space is unchanged
+
+### Requirement: Dry runs SHALL say why an attachment changes
+A `reindex` plan row SHALL say `embedding changed` when the index's embedding space differs from its points', else `content or settings changed`; an `update-metadata` row SHALL say `metadata changed` or `stale points`.
+
+#### Scenario: A changed title
+- **WHEN** an indexed item's title changes in Zotero and a dry run plans it
+- **THEN** its row reads `~ update-metadata`, the index, the title, the key and `metadata changed`
+
+### Requirement: Extract rows SHALL use the sync columns
+`index extract` plan and result rows SHALL show the change symbol, the action (`extract`, `cached`, `skip`, `unavailable`), the parent title, the attachment key and the detail: the source and size in a plan, the chunk count and time taken or the error in a result. A real run SHALL print only result rows and end with one summary, as `index sync` does.
+
+#### Scenario: Extracting one paper
+- **WHEN** `index extract` parses one 28-page paper into 76 chunks in 4.8 s
+- **THEN** its row reads `+ extract`, the title, the attachment key, `76 chunks` and `(4.8s)`, and no plan row precedes it
