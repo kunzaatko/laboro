@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.27.0](https://github.com/kunzaatko/laboro/compare/v0.26.0...v0.27.0) - 2026-12-30
+
+### Features
+- *(mcp)* [**breaking**] Items once per search, page-aware reads, figures and slimmer schemas by [@kunzaatko](https://github.com/kunzaatko)
+- *(mcp)* [**breaking**] Leaner results, collection names, concise hits and URI reads by [@kunzaatko](https://github.com/kunzaatko)
+
+### Specifications
+- Archive mcp-call-economy by [@kunzaatko](https://github.com/kunzaatko)
+- Archive tool-annotations and mcp-surface-polish by [@kunzaatko](https://github.com/kunzaatko)
+
 ## [0.26.0](https://github.com/kunzaatko/laboro/compare/v0.25.0...v0.26.0) - 2026-12-29
 
 ### Features
