@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Define the MCP write tools for Zotero mutations using the web API: `zotero_write_items`, `zotero_write_collections`, and `zotero_write_attachments`, for the active configured Zotero library. Write operations route through the Zotero web API (never the local API), support optimistic concurrency via expected-version preconditions, first-class partial updates, discriminated batch operation objects, and per-operation outcome and conflict reporting.
+Define the MCP write tools for Zotero mutations: `zotero_write_items`, `zotero_write_collections`, and `zotero_write_attachments`, for the active configured Zotero library. Writes go to the local API first, with the web API as the fallback or the user's override (see the backend requirements below); Laboro supplies object versions, and the tools support first-class partial updates, discriminated batch operation objects, and per-operation outcome and conflict reporting.
 
 ## Requirements
 

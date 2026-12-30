@@ -793,7 +793,10 @@ async fn run_index_search(source: ConfigSource, args: SearchArgs) -> anyhow::Res
     let prices = resolved.price_book();
     let abstention = searched.abstention(&profile);
     if args.json {
-        let mut output = serde_json::json!({"hits": searched.hits, "usage": searched.spent.report(&prices)});
+        let mut output = serde_json::json!({
+            "hits": searched.hits,
+            "items": crate::semantic::search::hit_items(&searched.hits),
+            "usage": searched.spent.report(&prices)});
         if let (Some(abstention), Some(object)) = (&abstention, output.as_object_mut()) {
             object.insert("summary".into(), abstention.as_str().into());
         }
@@ -1897,6 +1900,8 @@ mod delivery_contract_tests {
             creators: vec!["Rosenzweig, Roy".into(), "Cohen, Dan".into()],
             year: Some(2006),
             item_type: None,
+            doi: None,
+            citation_key: None,
             abstract_note: None,
             attachment_key: None,
             heading_path: Vec::new(),

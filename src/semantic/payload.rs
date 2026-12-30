@@ -32,6 +32,7 @@ pub(crate) const PARENT_FIELDS: &[&str] = &[
     "series",
     "seriesTitle",
     "DOI",
+    "citationKey",
     "ISBN",
     "ISSN",
     "url",

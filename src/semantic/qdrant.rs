@@ -41,6 +41,9 @@ pub(crate) const LEVEL: &str = "index.level";
 pub(crate) const CHUNK_ID: &str = "index.chunk_id";
 const FINGERPRINT: &str = "index.fingerprint";
 const PARENT_HASH: &str = "index.parent_hash";
+
+/// gRPC's `UNAVAILABLE` status code: the server could not be reached.
+const GRPC_UNAVAILABLE: i32 = 14;
 const SPACE: &str = "index.space";
 const CHUNK_PAGES: &str = "chunk.pages";
 /// Where a point's pages are ([`crate::semantic::index::point_pages`]).
@@ -171,6 +174,12 @@ pub(crate) struct QdrantConfig {
 pub(crate) enum QdrantError {
     #[error("qdrant request to {origin} failed: {message}")]
     Request {
+        origin: String,
+        message: String,
+    },
+    /// Nothing answered at the URL: the connection was refused or the server is unavailable.
+    #[error("Qdrant at {origin} is not reachable ({message})")]
+    Unreachable {
         origin: String,
         message: String,
     },
@@ -477,9 +486,21 @@ impl QdrantStore {
     }
 
     fn request_error(&self, error: qdrant_client::QdrantError) -> QdrantError {
-        QdrantError::Request {
-            origin: self.origin.clone(),
-            message: error.to_string(),
+        let origin = self.origin.clone();
+        let message = error.to_string();
+        // qdrant-client reports a refused connection as `Internal` "Failed to connect".
+        let unreachable = matches!(&error, qdrant_client::QdrantError::ResponseError { status }
+            if i32::from(status.code()) == GRPC_UNAVAILABLE || status.message().starts_with("Failed to connect"));
+        if unreachable {
+            QdrantError::Unreachable {
+                origin,
+                message,
+            }
+        } else {
+            QdrantError::Request {
+                origin,
+                message,
+            }
         }
     }
 

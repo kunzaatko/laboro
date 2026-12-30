@@ -419,7 +419,7 @@ pub enum ItemOperation {
         note_key: String,
         note_html: String,
     },
-    /// Adds and removes tags, or replaces them all with `set`.
+    /// Adds and removes tags, or replaces them all with `set` (not both).
     UpdateTags {
         item_key: String,
         add: Option<Vec<String>>,
@@ -431,7 +431,7 @@ pub enum ItemOperation {
         add: Option<Vec<Relation>>,
         remove: Option<Vec<Relation>>,
     },
-    /// Adds the item to and removes it from collections (by key), or replaces them all with `set`.
+    /// Adds the item to and removes it from collections (by key), or replaces them all with `set` (not both).
     UpdateCollections {
         item_key: String,
         add: Option<Vec<String>>,

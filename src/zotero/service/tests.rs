@@ -993,3 +993,42 @@ async fn a_412_for_a_repeated_write_token_says_already_written() {
         "{error:?}"
     );
 }
+
+/// `set` replaces every tag or collection, so combining it with `add` or `remove` is refused before
+/// anything is sent.
+#[tokio::test]
+async fn set_with_add_or_remove_is_refused_without_a_request() {
+    let api_key = "test-key";
+    let server = httpmock::MockServer::start();
+    mock_remote_auth(&server, api_key);
+    let driver = ZoteroDriver::new(
+        &config_at(&server.base_url(), Some(api_key)),
+        TransportEnablement {
+            local: false,
+            remote: true,
+        },
+    )
+    .await
+    .expect("driver should construct");
+    let service = driver.write_service().await.expect("remote write service should be available");
+    let item = server.mock(|when, then| {
+        when.path_includes("/items/ITEMAB22");
+        then.status(500);
+    });
+    let tags = |add: Option<Vec<String>>, remove: Option<Vec<String>>| ItemOperation::UpdateTags {
+        item_key: "ITEMAB22".to_owned(),
+        add,
+        remove,
+        set: Some(vec!["a".to_owned()]),
+    };
+    let collections = ItemOperation::UpdateCollections {
+        item_key: "ITEMAB22".to_owned(),
+        add: None,
+        remove: Some(vec!["COLLAB22".to_owned()]),
+        set: Some(vec!["COLLAB23".to_owned()]),
+    };
+    let operations = [tags(Some(vec!["b".to_owned()]), None), tags(None, Some(vec!["c".to_owned()])), collections];
+    let outcomes = service.execute_item_operations(&operations, &WriteOptions::default()).await;
+    assert!(outcomes.iter().all(|outcome| outcome.status == WriteOutcomeStatus::Error), "{outcomes:?}");
+    item.assert_calls(0);
+}

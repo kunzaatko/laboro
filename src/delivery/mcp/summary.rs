@@ -115,17 +115,28 @@ pub(crate) struct ItemSummary {
     pub pdfs: Vec<PdfAttachment>,
     /// `zotero://select/...`: opens the item in Zotero desktop on the user's machine.
     pub link: String,
-    /// `include.fields`: the item's complete Zotero data.
+    /// `include.fields`: the item's Zotero data (all of it, or the fields named), as Zotero sends it.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub fields: Option<Value>,
-    /// `include.notes`: the child notes.
+}
+
+/// What `zotero_get_items` returns for an item: its summary and the expansions asked for.
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct ItemDetail {
+    #[serde(flatten)]
+    pub summary: ItemSummary,
+    /// `include.notes`: the child notes, as Zotero sends them (`key`, `version`, `data.note` HTML…).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<Vec<serde_json::Map<String, Value>>>")]
     pub notes: Option<Vec<Item>>,
-    /// `include.attachments`: every child attachment record.
+    /// `include.attachments`: every child attachment record, as Zotero sends it.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<Vec<serde_json::Map<String, Value>>>")]
     pub attachments: Option<Vec<Item>>,
-    /// `include.fulltext`: Zotero's full text.
+    /// `include.fulltext`: Zotero's full text (`content`, page or character counts).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub fulltext: Option<FulltextContent>,
 }
 
@@ -201,9 +212,6 @@ pub(crate) fn summarize(item: &Item, library: LibraryIdentity) -> ItemSummary {
         pdfs: Vec::new(),
         link: crate::semantic::links::item_link(library, &item.key),
         fields: None,
-        notes: None,
-        attachments: None,
-        fulltext: None,
     }
 }
 

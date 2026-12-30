@@ -302,7 +302,7 @@ expression: definition
             "type": "null"
           }
         ],
-        "description": "Writes only: where the write went."
+        "description": "Where the write went; absent when nothing was written (a preview)."
       },
       "partial_failures": {
         "description": "Items or operations that did not succeed.",

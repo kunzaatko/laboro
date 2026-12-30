@@ -16,12 +16,19 @@ pub(crate) enum ContentUri {
     Fulltext(String),
     /// `laboro://attachments/{attachment_key}/sections`: the outline.
     Outline(String),
+    /// `laboro://attachments/{attachment_key}/figures`: the figures and tables.
+    Figures(String),
     /// `laboro://attachments/{attachment_key}/sections/{section}`; the position is unvalidated.
     Section(String, String),
     /// `laboro://attachments/{attachment_key}/pages/{page}`; the page is the raw segment.
     Page(String, String),
     /// `laboro://attachments/{attachment_key}/images/{image_name}`; the name is unvalidated.
     Image(String, String),
+}
+
+/// URI of an attachment's list of figures and tables.
+pub(crate) fn figures_uri(attachment_key: &str) -> String {
+    format!("{ATTACHMENTS}{attachment_key}/figures")
 }
 
 /// URI of an attachment's extracted Markdown document.
@@ -93,6 +100,7 @@ pub(crate) fn parse(uri: &str) -> Option<ContentUri> {
         None if tail == "document" => Some(ContentUri::Document(attachment)),
         None if tail == "fulltext" => Some(ContentUri::Fulltext(attachment)),
         None if tail == "sections" => Some(ContentUri::Outline(attachment)),
+        None if tail == "figures" => Some(ContentUri::Figures(attachment)),
         Some(("sections", section)) if !section.is_empty() => Some(ContentUri::Section(attachment, section.to_owned())),
         Some(("pages", page)) if !page.is_empty() => Some(ContentUri::Page(attachment, page.to_owned())),
         Some(("images", name)) if !name.is_empty() => Some(ContentUri::Image(attachment, name.to_owned())),
@@ -118,6 +126,7 @@ mod tests {
         assert_eq!(parse(&outline_uri("A1")), Some(ContentUri::Outline("A1".into())));
         assert_eq!(parse(&section_uri("A1", "2.3")), Some(ContentUri::Section("A1".into(), "2.3".into())));
         assert_eq!(parse(&fulltext_uri("A1")), Some(ContentUri::Fulltext("A1".into())));
+        assert_eq!(parse(&figures_uri("A1")), Some(ContentUri::Figures("A1".into())));
         let continued = with_offset(&document_uri("A1"), 19_850);
         assert_eq!(parse_with_offset(&continued), Some((ContentUri::Document("A1".into()), 19_850)));
         assert_eq!(parse_with_offset(&page_uri("A1", 2)), Some((ContentUri::Page("A1".into(), "2".into()), 0)));

@@ -93,6 +93,21 @@ pub(crate) struct Outline {
     pub(crate) pages: Vec<Range<usize>>,
     /// Images, tables and equations of the whole document.
     pub(crate) counts: Counts,
+    /// Figures, charts and tables in document order.
+    pub(crate) figures: Vec<Figure>,
+}
+
+/// A figure, chart or table of the document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Figure {
+    /// MinerU's block type: `image`, `chart` or `table`.
+    pub(crate) kind: String,
+    /// 1-based page.
+    pub(crate) page: u32,
+    /// The captions, joined by a space; empty when it has none.
+    pub(crate) caption: String,
+    /// The image path in the result ZIP (`images/…`), when it has one.
+    pub(crate) image: Option<String>,
 }
 
 impl Outline {
@@ -190,6 +205,7 @@ pub(crate) fn build(document: &Document, markdown: &str) -> Outline {
     let mut current = 0;
     let mut cursor = 0;
     let mut counts = Counts::default();
+    let mut figures = Vec::new();
     for page in &document.pages {
         let number = page.page_idx + 1;
         for block in &page.blocks {
@@ -253,6 +269,18 @@ pub(crate) fn build(document: &Document, markdown: &str) -> Outline {
                 }
                 _ => {}
             }
+            if matches!(block.block_type.as_str(), "image" | "chart" | "table") {
+                let captions = block.captions.iter().map(|caption| caption.content.trim());
+                figures.push(Figure {
+                    kind: block.block_type.clone(),
+                    page: number,
+                    caption: captions.filter(|caption| !caption.is_empty()).collect::<Vec<_>>().join(" "),
+                    image: block
+                        .image_source
+                        .clone()
+                        .filter(|source| !source.is_empty() && !source.starts_with("data:")),
+                });
+            }
             let block_counts = Counts::of(block);
             counts.add(block_counts);
             if let Some(section) = sections.get_mut(current) {
@@ -305,6 +333,7 @@ pub(crate) fn build(document: &Document, markdown: &str) -> Outline {
         pages: page_ranges(&page_starts, markdown.len()),
         sections,
         counts,
+        figures,
     }
 }
 

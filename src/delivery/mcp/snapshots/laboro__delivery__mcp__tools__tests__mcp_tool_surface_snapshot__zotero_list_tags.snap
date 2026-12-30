@@ -64,24 +64,6 @@ expression: definition
   },
   "outputSchema": {
     "$defs": {
-      "LibraryIdentity": {
-        "description": "The Zotero library: `type` (`users` or `groups`) and `id`.",
-        "properties": {
-          "id": {
-            "description": "Library ID (numeric user ID or group ID).",
-            "type": "string"
-          },
-          "type": {
-            "description": "Library type: `\"users\"` or `\"groups\"`.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "type",
-          "id"
-        ],
-        "type": "object"
-      },
       "PageInfo": {
         "description": "Pagination metadata for paginated read results.",
         "properties": {
@@ -167,48 +149,10 @@ expression: definition
           "tag"
         ],
         "type": "object"
-      },
-      "ToolContext": {
-        "description": "Where a write went: the library, the API written to and the library version after it.",
-        "properties": {
-          "library": {
-            "$ref": "#/$defs/LibraryIdentity",
-            "description": "The active Zotero library identity."
-          },
-          "library_version": {
-            "description": "The library version after the write, when Zotero reports it.",
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "source": {
-            "description": "The API written to: `local-api` or `web-api`.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "library",
-          "source",
-          "library_version"
-        ],
-        "type": "object"
       }
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
-      "context": {
-        "anyOf": [
-          {
-            "$ref": "#/$defs/ToolContext"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "description": "Writes only: where the write went."
-      },
       "page": {
         "anyOf": [
           {

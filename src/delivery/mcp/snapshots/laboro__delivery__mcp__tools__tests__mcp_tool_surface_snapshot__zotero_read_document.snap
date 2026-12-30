@@ -4,7 +4,7 @@ expression: definition
 ---
 {
   "name": "zotero_read_document",
-  "description": "Read a PDF attachment step by step, cheapest first, by `attachment_key` and `part`: `outline` (every section's position, pages and size in tokens and characters, its images, tables and equations, and the size of the whole document and of Zotero's full text; no body text), `section` (one section by its outline position, e.g. `2.3`: its own text and its subsections' summaries; a hit's `section` URI ends in it), `pages` (`pages.start` to `pages.end`), `document` (the whole extracted Markdown) or `fulltext` (Zotero's full text). `attachment_key` may be a regular item's key to read its first PDF. Instead, `uri` reads any laboro:// URI as given by a hit, an outline, an image link in returned Markdown or a description (documentation, facets, abstracts); images come back as image content. A long text is cut at a paragraph and ends with how to read on. Extracted parts need `laboro index sync` to have run.",
+  "description": "Read a PDF attachment step by step, cheapest first, by `attachment_key` and `part`: `outline` (every section's position, pages and size in tokens and characters, its images, tables and equations, and the size of the whole document and of Zotero's full text; no body text), `section` (one section by its outline position, e.g. `2.3`: its own text and its subsections' summaries; a hit's `section` URI ends in it), `pages` (`pages.start` to `pages.end`, whole pages while they fit; `next_page` says where to go on), `figures` (every figure and table with its page, caption and image URI, no body text), `document` (the whole extracted Markdown) or `fulltext` (Zotero's full text). `attachment_key` may be a regular item's key to read its first PDF. Instead, `uri` reads any laboro:// URI as given by a hit, an outline, an image link in returned Markdown or a description (documentation, facets, abstracts); images come back as image content. A long text is cut at a paragraph and ends with how to read on. Extracted parts need `laboro index sync` to have run.",
   "inputSchema": {
     "$defs": {
       "DocumentPart": {
@@ -22,7 +22,12 @@ expression: definition
           },
           {
             "const": "pages",
-            "description": "The pages `pages.start` to `pages.end` of the extracted Markdown.",
+            "description": "The pages `pages.start` to `pages.end` of the extracted Markdown, whole pages while they fit.",
+            "type": "string"
+          },
+          {
+            "const": "figures",
+            "description": "Every figure, chart and table: page, caption and image URI; no body text.",
             "type": "string"
           },
           {
@@ -138,7 +143,12 @@ expression: definition
           },
           {
             "const": "pages",
-            "description": "The pages `pages.start` to `pages.end` of the extracted Markdown.",
+            "description": "The pages `pages.start` to `pages.end` of the extracted Markdown, whole pages while they fit.",
+            "type": "string"
+          },
+          {
+            "const": "figures",
+            "description": "Every figure, chart and table: page, caption and image URI; no body text.",
             "type": "string"
           },
           {
@@ -172,6 +182,15 @@ expression: definition
               "null"
             ]
           },
+          "next_page": {
+            "description": "Part `pages`: pass it as `pages.start` to read on; absent at the end of the range.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "offset": {
             "description": "The character the returned text starts at.",
             "format": "uint",
@@ -180,6 +199,17 @@ expression: definition
               "integer",
               "null"
             ]
+          },
+          "pages": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PageRange"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Part `pages`: the pages the text holds."
           },
           "part": {
             "anyOf": [
@@ -217,21 +247,27 @@ expression: definition
         },
         "type": "object"
       },
-      "LibraryIdentity": {
-        "description": "The Zotero library: `type` (`users` or `groups`) and `id`.",
+      "PageRange": {
+        "additionalProperties": false,
+        "description": "A 1-based, inclusive page range.",
         "properties": {
-          "id": {
-            "description": "Library ID (numeric user ID or group ID).",
-            "type": "string"
+          "end": {
+            "description": "Defaults to `start`.",
+            "format": "uint32",
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
-          "type": {
-            "description": "Library type: `\"users\"` or `\"groups\"`.",
-            "type": "string"
+          "start": {
+            "format": "uint32",
+            "minimum": 1,
+            "type": "integer"
           }
         },
         "required": [
-          "type",
-          "id"
+          "start"
         ],
         "type": "object"
       },
@@ -257,48 +293,10 @@ expression: definition
           "retryable"
         ],
         "type": "object"
-      },
-      "ToolContext": {
-        "description": "Where a write went: the library, the API written to and the library version after it.",
-        "properties": {
-          "library": {
-            "$ref": "#/$defs/LibraryIdentity",
-            "description": "The active Zotero library identity."
-          },
-          "library_version": {
-            "description": "The library version after the write, when Zotero reports it.",
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "source": {
-            "description": "The API written to: `local-api` or `web-api`.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "library",
-          "source",
-          "library_version"
-        ],
-        "type": "object"
       }
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
-      "context": {
-        "anyOf": [
-          {
-            "$ref": "#/$defs/ToolContext"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "description": "Writes only: where the write went."
-      },
       "document": {
         "$ref": "#/$defs/DocumentRead"
       },

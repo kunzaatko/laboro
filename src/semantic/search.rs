@@ -86,16 +86,21 @@ pub(crate) struct SearchHit {
     pub score: f32,
     /// `chunk` (a passage, with pages and text) or `document` (an item, with its abstract).
     pub level: Level,
-    /// Zotero key of the parent item; pass it to `zotero_get_items`.
+    /// Zotero key of the parent item: its metadata is under this key in `items`.
     pub item_key: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// The item's metadata, given once per response in `items` (see [`HitItem`]).
+    #[serde(skip)]
     pub title: Option<String>,
-    /// Creator display names, `Last, First` or a single name.
+    #[serde(skip)]
     pub creators: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip)]
     pub year: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip)]
     pub item_type: Option<String>,
+    #[serde(skip)]
+    pub doi: Option<String>,
+    #[serde(skip)]
+    pub citation_key: Option<String>,
     /// Document hits: the item's abstract, when it has one.
     #[serde(rename = "abstract", skip_serializing_if = "Option::is_none")]
     pub abstract_note: Option<String>,
@@ -138,6 +143,41 @@ pub(crate) struct SearchHit {
     /// passage with its page link.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub links: Option<HitLinks>,
+}
+
+/// The metadata of a hit's item, given once per response.
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
+pub(crate) struct HitItem {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Creator display names, `Last, First` or a single name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub creators: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub year: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_type: Option<String>,
+    #[serde(rename = "DOI", skip_serializing_if = "Option::is_none")]
+    pub doi: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub citation_key: Option<String>,
+}
+
+/// The items of `hits` by item key, each once.
+pub(crate) fn hit_items(hits: &[SearchHit]) -> BTreeMap<String, HitItem> {
+    hits.iter()
+        .map(|hit| {
+            let item = HitItem {
+                title: hit.title.clone(),
+                creators: hit.creators.clone(),
+                year: hit.year,
+                item_type: hit.item_type.clone(),
+                doi: hit.doi.clone(),
+                citation_key: hit.citation_key.clone(),
+            };
+            (hit.item_key.clone(), item)
+        })
+        .collect()
 }
 
 /// An equation run, figure or table of a chunk hit that matched the query.
@@ -256,6 +296,8 @@ pub(crate) fn hit_from_payload(score: f32, payload: &Value) -> Option<SearchHit>
         creators: list_at("/zotero/parent_item/creators"),
         year: payload.pointer("/zotero/parent_item/year").and_then(Value::as_u64).and_then(|year| year.try_into().ok()),
         item_type: text_at("/zotero/parent_item/itemType"),
+        doi: text_at("/zotero/parent_item/DOI"),
+        citation_key: text_at("/zotero/parent_item/citationKey"),
         abstract_note: (level == Level::Document)
             .then(|| text_at("/zotero/parent_item/abstractNote"))
             .flatten()
@@ -953,7 +995,8 @@ mod tests {
         let payload = json!({
             "zotero": {
                 "parent_item": {"key": "ABCD2345", "title": "A Paper", "creators": ["Lovelace, Ada"],
-                                "year": 2019, "itemType": "journalArticle"},
+                                "year": 2019, "itemType": "journalArticle", "DOI": "10.1/x",
+                                "citationKey": "lovelace2019"},
                 "attachment": {"key": "ATTACH01"}
             },
             "chunk": {"text": "Body text.", "heading_path": ["2 Methods"], "pages": [3, 4],
@@ -970,8 +1013,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&hit).expect("serializes"),
             json!({
-                "score": 0.75, "level": "chunk", "item_key": "ABCD2345", "title": "A Paper", "creators": ["Lovelace, Ada"],
-                "year": 2019, "item_type": "journalArticle", "attachment_key": "ATTACH01",
+                "score": 0.75, "level": "chunk", "item_key": "ABCD2345", "attachment_key": "ATTACH01",
                 "heading_path": ["2 Methods"], "pages": [3, 4], "text": "Body text.",
                 "resources": ["laboro://attachments/ATTACH01/pages/3", "laboro://attachments/ATTACH01/pages/4",
                               "laboro://attachments/ATTACH01/images/a.png"],
@@ -981,6 +1023,11 @@ mod tests {
                           "pages": ["zotero://open-pdf/library/items/ATTACH01?page=3",
                                     "zotero://open-pdf/library/items/ATTACH01?page=4"]}
             })
+        );
+        assert_eq!(
+            serde_json::to_value(hit_items(std::slice::from_ref(&hit))).expect("serializes"),
+            json!({"ABCD2345": {"title": "A Paper", "creators": ["Lovelace, Ada"], "year": 2019,
+                                "item_type": "journalArticle", "DOI": "10.1/x", "citation_key": "lovelace2019"}})
         );
         let sparse = hit_from_payload(0.5, &json!({"zotero": {"parent_item": {"key": "K"}}})).expect("hit");
         assert_eq!((sparse.title, sparse.year, sparse.text), (None, None, None));

@@ -277,15 +277,17 @@ impl ZoteroLibraryTools {
         failures: impl Iterator<Item = PartialFailure>,
         preview_hint: Option<&str>,
         writes: bool,
-    ) -> Envelope {
+    ) -> WriteEnvelope {
         let mut warnings = report.warnings.clone();
         warnings.extend(preview_hint.map(str::to_owned));
-        Envelope {
-            warnings,
-            partial_failures: failures.collect(),
+        WriteEnvelope {
+            envelope: Envelope {
+                warnings,
+                partial_failures: failures.collect(),
+                ..Envelope::new(summary)
+            },
             // A preview writes nothing, so it has no write context.
             context: writes.then(|| self.library_context(report.source, report.version)),
-            ..Envelope::new(summary)
         }
     }
 
@@ -342,7 +344,7 @@ impl ZoteroLibraryTools {
         };
         let mut response = document_response(result);
         if let Some((blob, mime)) = image {
-            response.content.push(ContentBlock::image(blob, mime));
+            response.content = vec![ContentBlock::image(blob, mime)];
         }
         Ok(response)
     }
@@ -394,7 +396,7 @@ impl ZoteroLibraryTools {
             .map(|item| {
                 let mut summary = super::summary::summarize(item, library);
                 summary.pdfs = super::summary::pdf_attachments(children.get(&item.key).into_iter().flatten());
-                summary.fields = include.fields.then(|| serde_json::to_value(&item.data).ok()).flatten();
+                summary.fields = include.fields.select(&item.data);
                 summary
             })
             .collect();
@@ -484,7 +486,8 @@ impl ZoteroLibraryTools {
     #[tool(annotations(title = "Search items", read_only_hint = true, open_world_hint = false), output_schema = schema_for_output::<SearchItemsResult>(), description = "Find library items by title, creator and year, or with `query.mode: everything` by all fields \
                        and full text, optionally within a collection, by tags or item types, sorted. Use it for known \
                        papers, authors and exact terms; use `zotero_semantic_search` for questions about what papers \
-                       say. Returns item summaries with their PDF attachments; `include.fields` adds the full records. \
+                       say. Returns item summaries with their PDF attachments; `include.fields` adds all fields or the \
+                       ones named. \
                        Pages by `offset` and `limit`; continue with `page.next_offset` until it is absent.")]
     async fn zotero_search_items(
         &self,
@@ -558,9 +561,11 @@ impl ZoteroLibraryTools {
     /// needed to cite them from the Qdrant payload; no Zotero request is made.
     #[tool(annotations(title = "Semantic search", read_only_hint = true, open_world_hint = false), output_schema = schema_for_output::<SemanticSearchResult>(), description = "Search the indexed library by meaning or keywords with a retrieval profile. Use it for \
                        conceptual questions and to find passages to cite; use `zotero_search_items` for titles, authors \
-                       and exact fields. Returns the best passages (level chunk: item key, title, creators, year, \
-                       pages, text, and in `matched` the equations, figures or tables that matched) or papers (level \
-                       document: item fields and abstract), as the profile defines. `profile` picks a configured \
+                       and exact fields. Returns the best passages (level chunk: item key, pages, text, and in \
+                       `matched` the equations, figures or tables that matched) or papers (level document: \
+                       abstract), as the profile defines, and once per item its title, creators, year, DOI and \
+                       citation key in `items`. Start with a small `limit` and read a hit's `section` rather than \
+                       searching again. `profile` picks a configured \
                        profile (the server instructions and laboro://docs/semantic/retrieval-profiles describe them). \
                        `score` compares only within one response. A profile with a relevance threshold returns no hits \
                        when nothing is relevant: that is an answer, not a failure. `filter` restricts the search with \
@@ -622,6 +627,7 @@ impl ZoteroLibraryTools {
                 warnings,
                 ..Envelope::new(summary)
             },
+            items: crate::semantic::search::hit_items(&hits),
             hits,
         };
         Ok(success(&result))
@@ -633,7 +639,8 @@ impl ZoteroLibraryTools {
     #[tool(annotations(title = "Get items", read_only_hint = true, open_world_hint = false), output_schema = schema_for_output::<GetItemsResult>(), description = "Get many Zotero items in one call: pass every key you need in `item_keys` (up to 100) instead of \
                        calling once per item. Each item is summarized (key, citation key, title, creators, year, type, \
                        DOI, collections with names, tags, PDF attachments with their outline URI, Zotero link); \
-                       `include` adds the full fields, notes, attachment records or Zotero full text.")]
+                       `include` adds fields (all, or the ones named), notes, attachment records or Zotero full \
+                       text. A search hit already gives its item's title, creators, year, DOI and citation key.")]
     async fn zotero_get_items(
         &self,
         Parameters(params): Parameters<GetItemsParams>,
@@ -672,23 +679,31 @@ impl ZoteroLibraryTools {
         failures.extend(read_failures);
 
         let library = self.driver.library();
-        let mut items: Vec<_> = bundles
+        let (mut summaries, expansions): (Vec<_>, Vec<_>) = bundles
             .into_iter()
             .map(|bundle| {
                 let mut summary = super::summary::summarize(&bundle.item, library);
                 summary.pdfs = super::summary::pdf_attachments(bundle.attachments.iter().flatten());
-                summary.fields = params.include.fields.then(|| serde_json::to_value(&bundle.item.data).ok()).flatten();
-                summary.notes = bundle.notes;
-                summary.attachments = bundle.attachments.filter(|_| params.include.attachments);
-                summary.fulltext = bundle.fulltext;
+                summary.fields = params.include.fields.select(&bundle.item.data);
                 if let Some(set) = scope.as_deref() {
                     hide_outside(&mut summary, set);
                 }
-                summary
+                let attachments = bundle.attachments.filter(|_| params.include.attachments);
+                (summary, (bundle.notes, attachments, bundle.fulltext))
+            })
+            .unzip();
+        self.mark_extracted(&mut summaries).await;
+        self.name_collections(&mut summaries).await;
+        let items: Vec<_> = summaries
+            .into_iter()
+            .zip(expansions)
+            .map(|(summary, (notes, attachments, fulltext))| super::summary::ItemDetail {
+                summary,
+                notes,
+                attachments,
+                fulltext,
             })
             .collect();
-        self.mark_extracted(&mut items).await;
-        self.name_collections(&mut items).await;
 
         let result = GetItemsResult {
             envelope: Envelope {
@@ -789,8 +804,10 @@ impl ZoteroLibraryTools {
                        (every section's position, pages and size in tokens and characters, its images, tables and \
                        equations, and the size of the whole document and of Zotero's full text; no body text), \
                        `section` (one section by its outline position, e.g. `2.3`: its own text and its subsections' \
-                       summaries; a hit's `section` URI ends in it), `pages` (`pages.start` to `pages.end`), `document` \
-                       (the whole extracted Markdown) or `fulltext` (Zotero's full text). `attachment_key` may be a \
+                       summaries; a hit's `section` URI ends in it), `pages` (`pages.start` to `pages.end`, whole \
+                       pages while they fit; `next_page` says where to go on), `figures` (every figure and table with \
+                       its page, caption and image URI, no body text), `document` (the whole extracted Markdown) or \
+                       `fulltext` (Zotero's full text). `attachment_key` may be a \
                        regular item's key to read its first PDF. Instead, `uri` reads any laboro:// URI as given by a \
                        hit, an outline, an image link in returned Markdown or a description (documentation, facets, \
                        abstracts); images come back as image content. A long text is cut at a paragraph and ends with \
@@ -816,6 +833,7 @@ impl ZoteroLibraryTools {
                 DocumentPart::Outline => Part::Outline,
                 DocumentPart::Document => Part::Document,
                 DocumentPart::Fulltext => Part::Fulltext,
+                DocumentPart::Figures => Part::Figures,
                 DocumentPart::Section => {
                     Part::Section(params.section.clone().filter(|section| !section.trim().is_empty()).ok_or_else(
                         || McpError::invalid_params("part `section` needs `section`, e.g. \"2.1\"", None),
@@ -846,13 +864,43 @@ impl ZoteroLibraryTools {
             Ok(attachment) => attachment,
             Err(reason) => return Ok(self.document_missing(None, document_part, reason)),
         };
+        let limit = self.max_response_chars;
+        if let Part::Pages(start, end) = part {
+            let extraction = self.extraction(&attachment).await?;
+            let read = super::reading::read_pages(&extraction, (start, end), params.offset, limit)
+                .map_err(|message| McpError::invalid_params(format!("{}: {message}", attachment.key), None))?;
+            let (first, last) = read.pages;
+            let mut summary = format!("Read pages {first} to {last} of attachment {}", attachment.key);
+            if let Some(next) = read.next_offset {
+                summary.push_str(&format!("; page {first} continues at offset {next}"));
+            } else if let Some(next) = read.next_page {
+                summary.push_str(&format!("; continue with page {next}"));
+            }
+            let result = ReadDocumentResult {
+                envelope: Envelope::new(summary),
+                document: DocumentRead {
+                    attachment_key: Some(attachment.key.clone()),
+                    part: Some(document_part),
+                    total_chars: Some(read.total_chars),
+                    offset: Some(read.offset),
+                    next_offset: read.next_offset,
+                    pages: Some(PageRange {
+                        start: first,
+                        end: Some(last),
+                    }),
+                    next_page: read.next_page,
+                    text: Some(read.text),
+                    ..DocumentRead::default()
+                },
+            };
+            return Ok(document_response(result));
+        }
         let text = match self.part_text(&attachment, &part).await? {
             PartText::Text(text) => text,
             PartText::Missing(reason) => {
                 return Ok(self.document_missing(Some(attachment.key), document_part, reason));
             }
         };
-        let limit = self.max_response_chars;
         let excerpt = super::reading::excerpt(&text, params.offset, limit)
             .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
         let body = excerpt.render(limit, |next| format!("`zotero_read_document` with `offset` = {next}"));
@@ -1151,6 +1199,14 @@ fn with_profile_enum(tool: &mut Tool, profiles: &crate::semantic::profiles::Prof
     tool.input_schema = Arc::new(schema);
 }
 
+/// States the configured response limit in the read tool's description.
+fn with_response_limit(tool: &mut Tool, limit: usize) {
+    let description = tool.description.as_deref().unwrap_or_default();
+    tool.description = Some(
+        format!("{description} One response holds at most ≈{} tokens ({limit} characters).", limit.div_ceil(4)).into(),
+    );
+}
+
 /// Tools come from the router; resources and instructions from [`resources`].
 #[tool_handler]
 impl ServerHandler for ZoteroLibraryTools {
@@ -1199,11 +1255,11 @@ impl ServerHandler for ZoteroLibraryTools {
         let supports_cache_hints =
             context.protocol_version().is_some_and(|version| version >= ProtocolVersion::V_2026_07_28);
         let mut tools = Self::tool_router().list_all();
-        if let Ok(searcher) = &self.semantic {
-            for tool in &mut tools {
-                if tool.name == "zotero_semantic_search" {
-                    with_profile_enum(tool, searcher.profiles());
-                }
+        for tool in &mut tools {
+            match (tool.name.as_ref(), &self.semantic) {
+                ("zotero_semantic_search", Ok(searcher)) => with_profile_enum(tool, searcher.profiles()),
+                ("zotero_read_document", _) => with_response_limit(tool, self.max_response_chars),
+                _ => {}
             }
         }
         Ok(ListToolsResult {
@@ -1277,21 +1333,26 @@ fn search_failure(error: &SearchError) -> McpError {
         SearchError::CollectionMissing {
             ..
         } => McpError::internal_error(format!("The index is not built: {error}. Only the user can run this."), None),
+        SearchError::Qdrant(crate::semantic::qdrant::QdrantError::Unreachable {
+            ..
+        }) => McpError::internal_error(
+            format!(
+                "The search did not run: {error}. The user has to start Qdrant (`just services-up`); retry the search \
+                 once it runs."
+            ),
+            None,
+        ),
         _ => McpError::internal_error(format!("The search failed: {error}"), None),
     }
 }
 
-/// A read's result: the whole result as `structuredContent`, and for clients that read `content`,
-/// its JSON without the text followed by the text itself as Markdown.
-fn document_response(mut result: ReadDocumentResult) -> CallToolResult {
-    let Some(text) = result.document.text.take() else {
-        return success(&result);
-    };
+/// A read's result: the whole result as `structuredContent`, and as `content` only the text read
+/// (which ends with how to read on), so the text is not sent a second time inside a JSON copy.
+fn document_response(result: ReadDocumentResult) -> CallToolResult {
     let mut response = success(&result);
-    if let Some(structured) = response.structured_content.as_mut().and_then(|value| value.get_mut("document")) {
-        structured["text"] = serde_json::Value::String(text.clone());
+    if let Some(text) = result.document.text {
+        response.content = vec![ContentBlock::text(text)];
     }
-    response.content.push(ContentBlock::text(text));
     response
 }
 
@@ -1422,10 +1483,13 @@ fn build_write_envelope(
     };
 
     WriteResultEnvelope {
-        envelope: Envelope {
-            warnings,
-            partial_failures,
-            ..Envelope::write(summary, server.library_context(selected.source_label(), latest_version))
+        envelope: WriteEnvelope {
+            envelope: Envelope {
+                warnings,
+                partial_failures,
+                ..Envelope::new(summary)
+            },
+            context: Some(server.library_context(selected.source_label(), latest_version)),
         },
         results: outcomes.to_vec(),
     }
@@ -1498,6 +1562,7 @@ fn part_name(part: DocumentPart) -> &'static str {
         DocumentPart::Outline => "the outline",
         DocumentPart::Section => "a section",
         DocumentPart::Pages => "pages",
+        DocumentPart::Figures => "the figures and tables",
         DocumentPart::Document => "the document",
         DocumentPart::Fulltext => "Zotero's full text",
     }
@@ -1637,9 +1702,12 @@ mod tests {
     /// a warning and a partial failure.
     #[test]
     fn write_result_envelope_snapshot() {
-        let mut envelope = Envelope::write("1 succeeded, 1 conflict", test_context("local-api"));
-        envelope.warnings.push("writing through the web API: Zotero is not running".into());
-        envelope.partial_failures.push(PartialFailure {
+        let mut envelope = WriteEnvelope {
+            envelope: Envelope::new("1 succeeded, 1 conflict"),
+            context: Some(test_context("local-api")),
+        };
+        envelope.envelope.warnings.push("writing through the web API: Zotero is not running".into());
+        envelope.envelope.partial_failures.push(PartialFailure {
             target: "KEY2".into(),
             message: "Version conflict".into(),
             retryable: true,
@@ -1732,8 +1800,8 @@ mod tests {
         let selected = server.driver.dry_run_write_service().expect("web writes");
         let envelope = build_write_envelope(&server, &selected, &[], &WriteOptions::default(), "items");
         assert!(envelope.results.is_empty());
-        assert!(envelope.envelope.partial_failures.is_empty());
-        assert!(!envelope.envelope.summary.is_empty(), "summary must be non-empty even with zero operations");
+        assert!(envelope.envelope.envelope.partial_failures.is_empty());
+        assert!(!envelope.envelope.envelope.summary.is_empty(), "summary must be non-empty even with zero operations");
     }
 
     // ===================================================================
@@ -1970,9 +2038,9 @@ mod tests {
     }
 
     fn body_text(result: &CallToolResult) -> &str {
-        let text = match result.content.get(1) {
-            Some(ContentBlock::Text(text)) => &text.text,
-            other => panic!("expected the part's text as the second block, got {other:?}"),
+        let text = match result.content.as_slice() {
+            [ContentBlock::Text(text)] => &text.text,
+            other => panic!("expected the part's text as the only block, got {other:?}"),
         };
         assert_eq!(structured_json(result)["document"]["text"], text.as_str(), "structured content carries the text");
         let tool = LaboroServer::tool_router().list_all().into_iter().find(|tool| tool.name == "zotero_read_document");

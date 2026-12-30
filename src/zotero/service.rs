@@ -790,6 +790,9 @@ where
 /// Turns one operation into a [`WriteOutcome`]. `run` is only invoked when not a dry run, so a dry
 /// run never awaits. `target` is the dry-run target key and `error_key` the key reported on a
 /// failure (a placeholder such as `"new-item"` for creates).
+/// Why an update with `set` and `add` or `remove` is refused.
+const SET_WITH_CHANGES: &str = "`set` replaces every value: pass either `set` or `add`/`remove`; nothing was written";
+
 async fn outcome<Fut>(
     op: &str,
     dry_run: bool,
@@ -1031,6 +1034,14 @@ where
                 add,
                 remove,
                 set,
+            } if set.is_some() && (add.is_some() || remove.is_some()) => {
+                WriteOutcome::error("update_tags", Some(item_key.clone()), SET_WITH_CHANGES.to_owned())
+            }
+            ItemOperation::UpdateTags {
+                item_key,
+                add,
+                remove,
+                set,
             } => {
                 outcome("update_tags", dry, Some(item_key), item_key, || async {
                     let version = self.item_version(item_key).await?;
@@ -1048,6 +1059,14 @@ where
                     self.update_relations(item_key, version, add.as_deref(), remove.as_deref()).await
                 })
                 .await
+            }
+            ItemOperation::UpdateCollections {
+                item_key,
+                add,
+                remove,
+                set,
+            } if set.is_some() && (add.is_some() || remove.is_some()) => {
+                WriteOutcome::error("update_collections", Some(item_key.clone()), SET_WITH_CHANGES.to_owned())
             }
             ItemOperation::UpdateCollections {
                 item_key,

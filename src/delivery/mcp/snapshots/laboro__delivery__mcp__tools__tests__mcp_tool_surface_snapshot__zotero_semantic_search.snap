@@ -4,7 +4,7 @@ expression: definition
 ---
 {
   "name": "zotero_semantic_search",
-  "description": "Search the indexed library by meaning or keywords with a retrieval profile. Use it for conceptual questions and to find passages to cite; use `zotero_search_items` for titles, authors and exact fields. Returns the best passages (level chunk: item key, title, creators, year, pages, text, and in `matched` the equations, figures or tables that matched) or papers (level document: item fields and abstract), as the profile defines. `profile` picks a configured profile (the server instructions and laboro://docs/semantic/retrieval-profiles describe them). `score` compares only within one response. A profile with a relevance threshold returns no hits when nothing is relevant: that is an answer, not a failure. `filter` restricts the search with Qdrant's filter structure over Laboro's fields (laboro://docs/semantic/filtering), e.g. {\"must\": [{\"key\": \"year\", \"range\": {\"gte\": 2020}}]}. Reference lists are left out unless `include_bibliography` is set; `detail: full` adds references and page URIs. For more context, read a chunk hit's `section` or a document hit's outline with zotero_read_document. Needs `laboro index sync` to have run.",
+  "description": "Search the indexed library by meaning or keywords with a retrieval profile. Use it for conceptual questions and to find passages to cite; use `zotero_search_items` for titles, authors and exact fields. Returns the best passages (level chunk: item key, pages, text, and in `matched` the equations, figures or tables that matched) or papers (level document: abstract), as the profile defines, and once per item its title, creators, year, DOI and citation key in `items`. Start with a small `limit` and read a hit's `section` rather than searching again. `profile` picks a configured profile (the server instructions and laboro://docs/semantic/retrieval-profiles describe them). `score` compares only within one response. A profile with a relevance threshold returns no hits when nothing is relevant: that is an answer, not a failure. `filter` restricts the search with Qdrant's filter structure over Laboro's fields (laboro://docs/semantic/filtering), e.g. {\"must\": [{\"key\": \"year\", \"range\": {\"gte\": 2020}}]}. Reference lists are left out unless `include_bibliography` is set; `detail: full` adds references and page URIs. For more context, read a chunk hit's `section` or a document hit's outline with zotero_read_document. Needs `laboro index sync` to have run.",
   "inputSchema": {
     "$defs": {
       "Bound": {
@@ -320,7 +320,7 @@ expression: definition
       },
       "limit": {
         "default": 10,
-        "description": "Maximum number of passages to return, 1-50 (default 10).",
+        "description": "Maximum number of hits to return, 1-50 (default 10). A passage costs a few hundred tokens:\nstart with 3-5 and read a hit's `section` for more context instead of searching again.",
         "format": "uint64",
         "maximum": 50,
         "minimum": 1,
@@ -364,6 +364,51 @@ expression: definition
         "required": [
           "key"
         ],
+        "type": "object"
+      },
+      "HitItem": {
+        "description": "The metadata of a hit's item, given once per response.",
+        "properties": {
+          "DOI": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "citation_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "creators": {
+            "description": "Creator display names, `Last, First` or a single name.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "item_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "year": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "HitLinks": {
@@ -422,24 +467,6 @@ expression: definition
             "type": "string"
           }
         ]
-      },
-      "LibraryIdentity": {
-        "description": "The Zotero library: `type` (`users` or `groups`) and `id`.",
-        "properties": {
-          "id": {
-            "description": "Library ID (numeric user ID or group ID).",
-            "type": "string"
-          },
-          "type": {
-            "description": "Library type: `\"users\"` or `\"groups\"`.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "type",
-          "id"
-        ],
-        "type": "object"
       },
       "MatchedElement": {
         "description": "An equation run, figure or table of a chunk hit that matched the query.",
@@ -572,13 +599,6 @@ expression: definition
             },
             "type": "array"
           },
-          "creators": {
-            "description": "Creator display names, `Last, First` or a single name.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
           "heading_path": {
             "description": "Chunk hits: headings above the chunk, outermost first.",
             "items": {
@@ -587,14 +607,8 @@ expression: definition
             "type": "array"
           },
           "item_key": {
-            "description": "Zotero key of the parent item; pass it to `zotero_get_items`.",
+            "description": "Zotero key of the parent item: its metadata is under this key in `items`.",
             "type": "string"
-          },
-          "item_type": {
-            "type": [
-              "string",
-              "null"
-            ]
           },
           "level": {
             "$ref": "#/$defs/Level",
@@ -659,77 +673,31 @@ expression: definition
               "string",
               "null"
             ]
-          },
-          "title": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "year": {
-            "format": "uint32",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
           }
         },
         "required": [
           "score",
           "level",
-          "item_key",
-          "creators"
-        ],
-        "type": "object"
-      },
-      "ToolContext": {
-        "description": "Where a write went: the library, the API written to and the library version after it.",
-        "properties": {
-          "library": {
-            "$ref": "#/$defs/LibraryIdentity",
-            "description": "The active Zotero library identity."
-          },
-          "library_version": {
-            "description": "The library version after the write, when Zotero reports it.",
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "source": {
-            "description": "The API written to: `local-api` or `web-api`.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "library",
-          "source",
-          "library_version"
+          "item_key"
         ],
         "type": "object"
       }
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
-      "context": {
-        "anyOf": [
-          {
-            "$ref": "#/$defs/ToolContext"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "description": "Writes only: where the write went."
-      },
       "hits": {
-        "description": "Matching chunks, best score first.",
+        "description": "Matching chunks or papers, best score first.",
         "items": {
           "$ref": "#/$defs/SearchHit"
         },
         "type": "array"
+      },
+      "items": {
+        "additionalProperties": {
+          "$ref": "#/$defs/HitItem"
+        },
+        "description": "The hits' items by item key, each once.",
+        "type": "object"
       },
       "partial_failures": {
         "description": "Items or operations that did not succeed.",
@@ -752,7 +720,8 @@ expression: definition
     },
     "required": [
       "summary",
-      "hits"
+      "hits",
+      "items"
     ],
     "type": "object"
   },

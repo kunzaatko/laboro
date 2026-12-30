@@ -754,6 +754,8 @@ mod tests {
             creators: Vec::new(),
             year: None,
             item_type: None,
+            doi: None,
+            citation_key: None,
             abstract_note: None,
             attachment_key: attachment.map(str::to_owned),
             heading_path: Vec::new(),

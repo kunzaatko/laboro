@@ -4,14 +4,6 @@ expression: "serde_json::to_string_pretty(&result).expect(\"serializes\")"
 ---
 {
   "summary": "1 succeeded, 1 conflict",
-  "context": {
-    "library": {
-      "type": "users",
-      "id": "0"
-    },
-    "source": "local-api",
-    "library_version": 42
-  },
   "warnings": [
     "writing through the web API: Zotero is not running"
   ],
@@ -22,6 +14,14 @@ expression: "serde_json::to_string_pretty(&result).expect(\"serializes\")"
       "retryable": true
     }
   ],
+  "context": {
+    "library": {
+      "type": "users",
+      "id": "0"
+    },
+    "source": "local-api",
+    "library_version": 42
+  },
   "results": [
     {
       "op": "create_item",

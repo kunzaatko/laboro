@@ -36,6 +36,7 @@ Metadata of the parent Zotero item. Native Zotero field names are copied verbati
 | `series` | string | no | Zotero field `series`. |
 | `seriesTitle` | string | no | Zotero field `seriesTitle`. |
 | `DOI` | string | no | Zotero field `DOI`. |
+| `citationKey` | string | no | Zotero field `citationKey`. |
 | `ISBN` | string | no | Zotero field `ISBN`. |
 | `ISSN` | string | no | Zotero field `ISSN`. |
 | `url` | string | no | Zotero field `url`. |

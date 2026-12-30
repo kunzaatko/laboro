@@ -104,7 +104,7 @@ expression: definition
             "type": "object"
           },
           {
-            "description": "Adds and removes tags, or replaces them all with `set`.",
+            "description": "Adds and removes tags, or replaces them all with `set` (not both).",
             "properties": {
               "add": {
                 "items": {
@@ -182,7 +182,7 @@ expression: definition
             "type": "object"
           },
           {
-            "description": "Adds the item to and removes it from collections (by key), or replaces them all with `set`.",
+            "description": "Adds the item to and removes it from collections (by key), or replaces them all with `set` (not both).",
             "properties": {
               "add": {
                 "items": {
@@ -469,7 +469,7 @@ expression: definition
             "type": "null"
           }
         ],
-        "description": "Writes only: where the write went."
+        "description": "Where the write went; absent when nothing was written (a preview)."
       },
       "partial_failures": {
         "description": "Items or operations that did not succeed.",

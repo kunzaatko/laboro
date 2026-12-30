@@ -160,12 +160,13 @@ knows when to prefer which tool.
 | `zotero_get_items` | Many items by key in one call, with optional expansions (full fields, notes, attachment records, Zotero full text). |
 | `zotero_list_collections` | The whole collection tree (key, name, item count, subcollections), or the subtree of `parent`. |
 | `zotero_list_tags` | Tags, with filters; pages like the search. |
-| `zotero_read_document` | One part of a PDF attachment (`outline`, `section`, `pages`, `document`, `fulltext`), or any `laboro://` URI. See [Reading documents](#reading-documents). |
+| `zotero_read_document` | One part of a PDF attachment (`outline`, `section`, `pages`, `figures`, `document`, `fulltext`), or any `laboro://` URI. See [Reading documents](#reading-documents). |
 
 Search results and `zotero_get_items` summarize each item: key, citation key,
 title, creators, year, type, DOI, collections (key and name), tags, its PDF attachments (with
 the page count and outline URI when the PDF is extracted) and its
-`zotero://select` link.
+`zotero://select` link. `include.fields` adds all of the item's Zotero fields
+(`true`) or only the ones named (`["volume", "pages"]`).
 
 Reads go to the local Zotero API first and fall back to the authenticated web
 API when needed.
@@ -259,6 +260,7 @@ The server also serves MCP resources, which a client reads with
 | `laboro://attachments/{attachment_key}/sections` | the outline: sections with pages, sizes and counts of images, tables and equations; no body text |
 | `laboro://attachments/{attachment_key}/sections/{section}` | one section by position (`2.3`): its own text, then its subsections' summaries |
 | `laboro://attachments/{attachment_key}/pages/{page}` | one page as Markdown |
+| `laboro://attachments/{attachment_key}/figures` | every figure and table: page, caption and image URI |
 | `laboro://attachments/{attachment_key}/document` | an attachment's extracted text as Markdown |
 | `laboro://attachments/{attachment_key}/fulltext` | Zotero's own full text of the attachment |
 | `laboro://attachments/{attachment_key}/images/{name}` | an image extracted from the document |
@@ -283,12 +285,19 @@ clients that do not let the model read resources lose nothing.
    (`2.3` is the third subsection of the second section; `0` is the text
    before the first heading, such as the title block and abstract), with the
    printed heading, the pages, the size in tokens (about characters / 4) and
-   characters, and the number of images, tables and equations. It also gives
-   the size of the whole document and of Zotero's own full text.
+   the number of images, tables and equations. It also gives the size of the
+   whole document and of Zotero's own full text.
 3. A **section** returns its own text and a summary line for each subsection;
    the model descends explicitly.
-4. The **document** (MinerU's Markdown) and Zotero's **full text** stay
+4. **Pages** come whole while they fit one response; `next_page` says where to
+   go on. Only a page longer than a response is cut, and continues by `offset`.
+5. **Figures** list every figure and table with its page, caption and image
+   URI, without the body text.
+6. The **document** (MinerU's Markdown) and Zotero's **full text** stay
    available when the whole paper is needed.
+
+The tool's `content` is the text alone; `structuredContent` adds what was
+read and where it continues.
 
 The text is MinerU's Markdown, sliced: a section runs from its heading to the
 next heading and a page from its first block to the next page's, so the

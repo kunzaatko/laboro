@@ -46,6 +46,9 @@ outline, then only the sections you need.
 - Cite a passage by its `item_key` and `pages`, and give the user its page link from `links.pages` as a Markdown \
 link. `zotero://` links open Zotero desktop; they cannot be read.
 - Filters take collection keys (from `zotero_list_collections`), not names.
+- To add a paper with a DOI, ISBN, PMID or arXiv ID, use `zotero_lookup_identifier` with `add`; to give a \
+standalone PDF a parent, add the paper that way, then `patch_item` the PDF's `parentItem`. Review the filled \
+metadata.
 - Change the library (`zotero_write_*`, `add`, `apply`) only when the user asks.";
 
 /// The server instructions: the fixed guidance with one line per configured retrieval profile,
@@ -72,6 +75,11 @@ pub(super) fn instructions(semantic: Result<&Searcher, &str>, scoped: bool) -> S
                     .unwrap_or_default();
                 out.push_str(&format!("  - `{}`{default}: {description}{blocked}\n", profile.name));
             }
+            out.push_str(&format!(
+                "- Its `filter` is Qdrant's filter structure over {}, e.g. {{\"must\": [{{\"key\": \"year\", \
+                 \"range\": {{\"gte\": 2020}}}}]}}.\n",
+                crate::semantic::filter::names(|_| true)
+            ));
         }
         Ok((None, _)) => out.push_str("- Semantic search is not configured on this server.\n"),
         Err(reason) => out.push_str(&format!("- Semantic search cannot run: {reason}.\n")),
@@ -139,9 +147,15 @@ pub(super) fn templates() -> ListResourceTemplatesResult {
         template(
             "laboro://attachments/{attachment_key}/sections{?offset}",
             "attachment-outline",
-            "Outline of an extracted PDF attachment: every section's position, heading, pages, size (tokens and \
-             characters) and its images, tables and equations, with the sizes of the document and of Zotero's full \
-             text; no body text. Read it before reading more",
+            "Outline of an extracted PDF attachment: every section's position, heading, pages, size in tokens and \
+             its images, tables and equations, with the sizes of the document and of Zotero's full text; no body \
+             text. Read it before reading more",
+            Some(MARKDOWN),
+        ),
+        template(
+            "laboro://attachments/{attachment_key}/figures{?offset}",
+            "attachment-figures",
+            "Every figure, chart and table of an extracted PDF attachment: page, caption and image URI; no body text",
             Some(MARKDOWN),
         ),
         template(
@@ -310,6 +324,7 @@ impl ZoteroLibraryTools {
             ContentUri::Document(attachment) => (attachment, Part::Document),
             ContentUri::Fulltext(attachment) => (attachment, Part::Fulltext),
             ContentUri::Outline(attachment) => (attachment, Part::Outline),
+            ContentUri::Figures(attachment) => (attachment, Part::Figures),
             ContentUri::Section(attachment, section) => (attachment, Part::Section(section)),
             ContentUri::Page(attachment, page) => {
                 let number: u32 = page.parse().ok().filter(|number| *number >= 1).ok_or_else(|| {

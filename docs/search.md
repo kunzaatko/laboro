@@ -311,14 +311,16 @@ values, most frequent first, and says `truncated: true` when there are more.
 
 ### Hits
 
-Each hit has:
+A response lists the hits, best first, and once per item its metadata in
+`items`, by item key: `title`, `creators`, `year`, `item_type`, `DOI` and
+`citation_key`, ready to cite. Each hit has:
 
 - `score`: from the profile's last stage: cosine similarity (one dense
   prefetch), BM25 score (one BM25 prefetch), fused score, or the reranker's
   relevance score. Compare scores only within one response;
 - `level`: `chunk` (a passage) or `document` (a paper);
-- `item_key`, `title`, `creators`, `year`, `item_type`: the parent item, ready
-  to cite, and to fetch in full with `zotero_get_items`;
+- `item_key`: the parent item, its entry in `items`, and the key to fetch it in
+  full with `zotero_get_items`;
 - `abstract`: the item's abstract, on document hits;
 - `attachment_key`, `heading_path` and `pages`: where the passage is;
 - `text`: the chunk text (chunk hits);
@@ -375,7 +377,8 @@ lists filter values (`laboro://search/facets/{field}`); see
 
 `index search` runs one query from the command line, through the same path as
 the MCP tool, and prints a block per hit, then what the search spent, or with `--json`
-`{"hits": [...], "usage": {...}}`, the hits as the MCP tool returns them. When a
+`{"hits": [...], "items": {...}, "usage": {...}}`, the hits and items as the MCP
+tool returns them. When a
 [relevance threshold](#relevance-threshold) dropped every hit, it says so (with
 `--json`, in a `summary` member):
 

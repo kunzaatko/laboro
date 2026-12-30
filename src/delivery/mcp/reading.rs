@@ -135,6 +135,8 @@ pub(crate) enum Part {
     Section(String),
     /// Pages `start..=end`, 1-based.
     Pages(u32, u32),
+    /// The figures and tables with their captions and images.
+    Figures,
     /// The whole extracted Markdown.
     Document,
     /// Zotero's full text.
@@ -239,9 +241,9 @@ pub(crate) fn excerpt(text: &str, offset: usize, limit: usize) -> Result<Excerpt
     })
 }
 
-/// `≈N tokens, M chars` for `chars` characters (a token is about four characters).
+/// `≈N tokens` for `chars` characters (a token is about four characters).
 fn size(chars: usize) -> String {
-    format!("≈{} tokens, {chars} chars", chars.div_ceil(4))
+    format!("≈{} tokens", chars.div_ceil(4))
 }
 
 /// `2 images, 1 table, 3 equations`; `None` when there are none.
@@ -307,13 +309,16 @@ pub(crate) fn outline_markdown(
         "# Outline of attachment {attachment_key}\n\n\
          - Document (MinerU Markdown, `{document_uri}`): {document}\n\
          - Zotero full text (`{fulltext_uri}`): {fulltext}\n\
+         - Figures and tables with captions and images: `{figures_uri}`\n\
          - A section (`{sections}/{{position}}`) returns its own text and the summaries of its subsections; \
          read deeper sections explicitly. Pages: `{pages}/{{page}}`. Sizes count a section with its \
-         subsections; one response holds at most {limit} characters, longer reads end with a continuation.\n\n\
+         subsections; one response holds at most ≈{tokens} tokens, longer reads end with a continuation.\n\n\
          ## Sections\n",
         document_uri = resource_uri::document_uri(attachment_key),
         document = document.join(" · "),
         fulltext_uri = resource_uri::fulltext_uri(attachment_key),
+        figures_uri = resource_uri::figures_uri(attachment_key),
+        tokens = limit.div_ceil(4),
         sections = resource_uri::outline_uri(attachment_key),
         pages = format_args!("laboro://attachments/{attachment_key}/pages"),
     );
@@ -344,6 +349,105 @@ pub(crate) fn section_markdown(attachment_key: &str, extraction: &Extraction, po
         }
     }
     Some(out)
+}
+
+/// The figures, charts and tables of the extraction: kind, page, caption and image link.
+pub(crate) fn figures_markdown(attachment_key: &str, extraction: &Extraction) -> String {
+    let figures = &extraction.outline.figures;
+    let mut out = format!("# Figures and tables of attachment {attachment_key}\n");
+    for figure in figures {
+        let caption = if figure.caption.is_empty() {
+            "(no caption)"
+        } else {
+            figure.caption.as_str()
+        };
+        out.push_str(&format!("\n- {} · p. {} · {caption}", figure.kind, figure.page));
+        if let Some(uri) = figure.image.as_deref().and_then(|image| resource_uri::image_uri(attachment_key, image)) {
+            out.push_str(&format!(" · `{uri}`"));
+        }
+    }
+    if figures.is_empty() {
+        out.push_str("\nThe extraction has no figures or tables.");
+    }
+    out
+}
+
+/// What a `pages` read returned: the text, the pages it holds and where to read on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PagesRead {
+    pub(crate) text: String,
+    /// First and last page the text holds (the last possibly in part).
+    pub(crate) pages: (u32, u32),
+    /// Characters of the text without its notices.
+    pub(crate) total_chars: usize,
+    /// A cut page: the character the text starts at, and where it continues.
+    pub(crate) offset: usize,
+    pub(crate) next_offset: Option<usize>,
+    /// The next page to read, when the range goes on.
+    pub(crate) next_page: Option<u32>,
+}
+
+/// Reads pages `start..=end` whole while they fit a response of `limit` characters. A first page
+/// longer than that, or a read with `offset` (its continuation), returns that page alone, cut by
+/// characters from `offset`. A page's text is never split otherwise, so a continuation cannot skip
+/// any of it.
+pub(crate) fn read_pages(
+    extraction: &Extraction,
+    (start, end): (u32, u32),
+    offset: usize,
+    limit: usize,
+) -> Result<PagesRead, String> {
+    pages_markdown(extraction, start, end)?;
+    let page = |number: u32| pages_markdown(extraction, number, number);
+    let budget = limit.saturating_sub(NOTICE_RESERVE).max(1);
+    let mut text = String::new();
+    let mut last = None;
+    if offset == 0 {
+        for number in start..=end {
+            let next = page(number)?;
+            if text.chars().count() + next.chars().count() > budget {
+                break;
+            }
+            text.push_str(&next);
+            last = Some(number);
+        }
+    }
+    let after = |last: u32| (last < end).then_some(last + 1);
+    let Some(last) = last else {
+        // The first page alone is too long, or this continues it.
+        let whole = page(start)?;
+        let window = excerpt(&whole, offset, limit).map_err(|error| error.to_string())?;
+        let next_page = window.next_offset().is_none().then(|| after(start)).flatten();
+        let mut text = window.render(limit, |next| format!("`pages.start` = {start} and `offset` = {next}"));
+        if let Some(next) = next_page {
+            text.push_str(&format!("\n\n[Page {start} ends here; continue with `pages.start` = {next}.]"));
+        }
+        return Ok(PagesRead {
+            text,
+            pages: (start, start),
+            total_chars: window.total,
+            offset: window.offset,
+            next_offset: window.next_offset(),
+            next_page,
+        });
+    };
+    let total_chars = text.chars().count();
+    let next_page = after(last);
+    if let Some(next) = next_page {
+        text = format!(
+            "{}\n\n[Pages {start} to {last} of {start} to {end}: one response holds at most {limit} characters. \
+             Continue with `pages.start` = {next}.]",
+            text.trim_end()
+        );
+    }
+    Ok(PagesRead {
+        text,
+        pages: (start, last),
+        total_chars,
+        offset: 0,
+        next_offset: None,
+        next_page,
+    })
 }
 
 /// Pages `start..=end` (1-based) of the extraction's Markdown.
@@ -568,6 +672,7 @@ impl ZoteroLibraryTools {
                 pages_markdown(&extraction, *start, *end)
                     .map_err(|message| McpError::invalid_params(format!("{key}: {message}"), None))?
             }
+            Part::Figures => figures_markdown(key, &*self.extraction(attachment).await?),
             Part::Document => self.extraction(attachment).await?.markdown.clone(),
         };
         Ok(PartText::Text(text))
@@ -623,8 +728,8 @@ mod tests {
         let extraction = extraction();
         let outline = outline_markdown("ATT1", &extraction, Some(4000), 20_000);
         let document_chars = extraction.markdown.chars().count();
-        assert!(outline.contains(&format!("≈{} tokens, {document_chars} chars", document_chars.div_ceil(4))));
-        assert!(outline.contains("≈1000 tokens, 4000 chars"), "the full text's size");
+        assert!(outline.contains(&format!("≈{} tokens", document_chars.div_ceil(4))));
+        assert!(outline.contains("text (`laboro://attachments/ATT1/fulltext`): ≈1000 tokens"), "the full text's size");
         let theory = extraction.outline.section("4").expect("section 4");
         assert!(outline.contains(&format!("\n- {}", summary_line(&extraction, theory))));
         assert!(outline.contains("\n  - `6.1` 4.1 Estimation of experimental phase shift — "));
@@ -640,6 +745,56 @@ mod tests {
         assert!(pages_markdown(&extraction, 0, 1).is_err());
         assert!(pages_markdown(&extraction, 3, 2).is_err());
         assert!(pages_markdown(&extraction, 1, 8).is_err());
+    }
+
+    #[test]
+    fn page_reads_return_whole_pages_and_continue_without_losing_text() {
+        let extraction = extraction();
+        let count = extraction.outline.pages.len() as u32;
+        let page = |number| pages_markdown(&extraction, number, number).expect("page");
+        let sizes: Vec<usize> = (1..=count).map(|number| page(number).chars().count()).collect();
+        // A limit that holds the first two pages but not the third.
+        let limit = sizes[0] + sizes[1] + NOTICE_RESERVE + sizes[2] / 2;
+        let read = read_pages(&extraction, (1, count), 0, limit).expect("read");
+        assert_eq!((read.pages, read.next_page, read.next_offset), ((1, 2), Some(3), None));
+        assert!(read.text.starts_with(&format!("{}{}", page(1), page(2)).trim_end().to_owned()));
+        // Reading on from the next page leaves no text out.
+        let mut seen = String::new();
+        let (mut start, mut offset) = (1, 0);
+        loop {
+            let read = read_pages(&extraction, (start, count), offset, limit).expect("read");
+            if read.next_offset.is_some() || offset > 0 {
+                let whole = page(start);
+                let window = excerpt(&whole, offset, limit).expect("window");
+                seen.push_str(window.text);
+            } else {
+                (read.pages.0..=read.pages.1).for_each(|number| seen.push_str(&page(number)));
+            }
+            match (read.next_offset, read.next_page) {
+                (Some(next), _) => offset = next,
+                (None, Some(next)) => (start, offset) = (next, 0),
+                (None, None) => break,
+            }
+        }
+        let all: String = (1..=count).map(page).collect();
+        assert_eq!(seen, all);
+        // A page longer than the limit is cut by characters and says where it continues.
+        let small = read_pages(&extraction, (1, 1), 0, NOTICE_RESERVE + 100).expect("read");
+        assert_eq!(small.pages, (1, 1));
+        assert!(small.next_offset.is_some());
+        assert!(read_pages(&extraction, (1, count + 1), 0, limit).is_err());
+    }
+
+    #[test]
+    fn figures_list_captions_pages_and_images_without_body_text() {
+        let extraction = extraction();
+        let figures = figures_markdown("ATT1", &extraction);
+        let listed = figures.lines().filter(|line| line.starts_with("- ")).count();
+        assert_eq!(listed, extraction.outline.figures.len());
+        assert!(listed > 0, "the fixture has figures");
+        let first = extraction.outline.figures.first().expect("a figure");
+        assert!(figures.contains(&format!("- {} · p. {} · ", first.kind, first.page)));
+        assert!(figures.contains("`laboro://attachments/ATT1/images/"));
     }
 
     #[test]

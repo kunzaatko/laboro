@@ -59,14 +59,11 @@ pub(crate) struct PageInfo {
 /// MCP result envelopes.
 pub(crate) use crate::zotero::PartialFailure;
 
-/// Fields common to every tool result, flattened into each result struct.
+/// Fields common to every read result, flattened into each result struct.
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub(crate) struct Envelope {
     /// What the call did, in one line.
     pub summary: String,
-    /// Writes only: where the write went.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub context: Option<ToolContext>,
     /// Non-fatal warnings.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
@@ -76,30 +73,31 @@ pub(crate) struct Envelope {
 }
 
 impl Envelope {
-    /// A read's envelope: no context, warnings or partial failures.
+    /// An envelope without warnings or partial failures.
     pub(crate) fn new(summary: impl Into<String>) -> Self {
         Self {
             summary: summary.into(),
-            context: None,
             warnings: Vec::new(),
             partial_failures: Vec::new(),
         }
     }
+}
 
-    /// A write's envelope: where it went.
-    pub(crate) fn write(summary: impl Into<String>, context: ToolContext) -> Self {
-        Self {
-            context: Some(context),
-            ..Self::new(summary)
-        }
-    }
+/// The envelope of the tools that can write: a read's, and where a write went.
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct WriteEnvelope {
+    #[serde(flatten)]
+    pub envelope: Envelope,
+    /// Where the write went; absent when nothing was written (a preview).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<ToolContext>,
 }
 
 /// Result for the write tools: the common envelope plus per-operation outcomes.
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub(crate) struct WriteResultEnvelope {
     #[serde(flatten)]
-    pub envelope: Envelope,
+    pub envelope: WriteEnvelope,
     /// Per-operation outcomes.
     pub results: Vec<crate::zotero::WriteOutcome>,
 }
@@ -123,7 +121,7 @@ pub(crate) struct SearchItemsResult {
 pub(crate) struct GetItemsResult {
     #[serde(flatten)]
     pub envelope: Envelope,
-    pub items: Vec<super::summary::ItemSummary>,
+    pub items: Vec<super::summary::ItemDetail>,
 }
 
 /// Result for `zotero_list_collections`.
@@ -150,8 +148,10 @@ pub(crate) struct ListTagsResult {
 pub(crate) struct SemanticSearchResult {
     #[serde(flatten)]
     pub envelope: Envelope,
-    /// Matching chunks, best score first.
+    /// Matching chunks or papers, best score first.
     pub hits: Vec<crate::semantic::search::SearchHit>,
+    /// The hits' items by item key, each once.
+    pub items: std::collections::BTreeMap<String, crate::semantic::search::HitItem>,
 }
 
 /// What `zotero_read_document` returned, with the part's text.
@@ -182,6 +182,12 @@ pub(crate) struct DocumentRead {
     /// Pass it as `offset` to read on; absent when the text is complete.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_offset: Option<usize>,
+    /// Part `pages`: the pages the text holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pages: Option<PageRange>,
+    /// Part `pages`: pass it as `pages.start` to read on; absent at the end of the range.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_page: Option<u32>,
     /// The text read, as Markdown; absent when nothing was read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
@@ -297,12 +303,45 @@ pub(crate) struct SearchFilters {
     pub include_trashed: bool,
 }
 
+/// Which Zotero fields to add to each item: `true` for all of them, or a list of field names such
+/// as `["volume", "pages", "publicationTitle"]`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub(crate) enum FieldSelection {
+    All(bool),
+    Named(Vec<String>),
+}
+
+impl Default for FieldSelection {
+    fn default() -> Self {
+        Self::All(false)
+    }
+}
+
+impl FieldSelection {
+    /// The selected fields of an item's Zotero data; `None` when none are asked for.
+    pub(crate) fn select(&self, data: &impl serde::Serialize) -> Option<serde_json::Value> {
+        let all = match self {
+            Self::All(false) => return None,
+            Self::Named(names) if names.is_empty() => return None,
+            _ => serde_json::to_value(data).ok()?,
+        };
+        let Self::Named(names) = self else {
+            return Some(all);
+        };
+        let serde_json::Value::Object(fields) = all else {
+            return None;
+        };
+        Some(fields.into_iter().filter(|(name, _)| names.contains(name)).collect())
+    }
+}
+
 /// Include expansions for search results.
 #[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct SearchInclude {
-    /// Add each item's complete Zotero data (`fields`).
-    pub fields: bool,
+    /// Add each item's Zotero data (`fields`): `true` for all, or the field names wanted.
+    pub fields: FieldSelection,
 }
 
 /// Parameters for `zotero_search_items`.
@@ -332,8 +371,8 @@ pub(crate) use crate::zotero::FulltextMode;
 #[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct GetItemsInclude {
-    /// Add each item's complete Zotero data (`fields`).
-    pub fields: bool,
+    /// Add each item's Zotero data (`fields`): `true` for all, or the field names wanted.
+    pub fields: FieldSelection,
     /// Add the child notes.
     pub notes: bool,
     /// Add every child attachment record (PDFs are always summarized in `pdfs`).
@@ -405,7 +444,8 @@ pub(crate) struct SemanticSearchParams {
     /// What to find. For `dense` and `hybrid` it is embedded, so a sentence or question works best;
     /// for `keyword` it is matched word by word, so use the exact terms or symbols. Must not be empty.
     pub query: String,
-    /// Maximum number of passages to return, 1-50 (default 10).
+    /// Maximum number of hits to return, 1-50 (default 10). A passage costs a few hundred tokens:
+    /// start with 3-5 and read a hit's `section` for more context instead of searching again.
     #[serde(default = "semantic_limit_default")]
     #[schemars(range(min = 1, max = 50))]
     pub limit: u64,
@@ -464,8 +504,10 @@ pub(crate) enum DocumentPart {
     Outline,
     /// One section (`section`): its own text and the summaries of its subsections.
     Section,
-    /// The pages `pages.start` to `pages.end` of the extracted Markdown.
+    /// The pages `pages.start` to `pages.end` of the extracted Markdown, whole pages while they fit.
     Pages,
+    /// Every figure, chart and table: page, caption and image URI; no body text.
+    Figures,
     /// The whole extracted Markdown.
     Document,
     /// Zotero's own full text of the PDF.
@@ -473,13 +515,14 @@ pub(crate) enum DocumentPart {
 }
 
 /// A 1-based, inclusive page range.
-#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PageRange {
     #[schemars(range(min = 1))]
     pub start: u32,
     /// Defaults to `start`.
     #[schemars(range(min = 1))]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub end: Option<u32>,
 }
 
@@ -602,7 +645,7 @@ pub(crate) struct EnrichItemsParams {
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub(crate) struct LookupIdentifierResult {
     #[serde(flatten)]
-    pub envelope: Envelope,
+    pub envelope: WriteEnvelope,
     pub results: Vec<crate::zotero::translation::operation::LookupResult>,
 }
 
@@ -610,6 +653,6 @@ pub(crate) struct LookupIdentifierResult {
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub(crate) struct EnrichItemsResult {
     #[serde(flatten)]
-    pub envelope: Envelope,
+    pub envelope: WriteEnvelope,
     pub results: Vec<crate::zotero::translation::operation::EnrichResult>,
 }
