@@ -59,7 +59,7 @@ The tools SHALL reject unknown top-level fields. `zotero_search_items` filters: 
 - **THEN** the MCP rejects the request as invalid parameters before reading anything
 
 ### Requirement: Attachment content retrieval SHALL be first-class
-`zotero_read_document` SHALL read one `part` of an attachment: `outline`, `section`, `pages` (`{start, end}`, 1-based inclusive), `document` or `fulltext` (Zotero's full text). It SHALL share the implementation and output of the document resources. A key of a regular item SHALL read that item's first PDF attachment; no PDF is a graceful result, not an error. Instead of `attachment_key` and `part`, it SHALL accept a `uri`: any `laboro://` resource URI, read as `resources/read` would, with an image returned as image content.
+`zotero_read_document` SHALL read one `part` of an attachment: `outline`, `section`, `pages` (`{start, end}`, 1-based inclusive), `figures`, `document` or `fulltext` (Zotero's full text). It SHALL share the implementation and output of the document resources. A key of a regular item SHALL read that item's first PDF attachment; no PDF is a graceful result, not an error. Instead of `attachment_key` and `part`, it SHALL accept a `uri`: any `laboro://` resource URI, read as `resources/read` would, with an image returned as image content. A `pages` read SHALL return the whole pages from `start` that fit one response and name the next page to read; only a single page longer than the response limit SHALL be cut by characters, continued with `offset`.
 
 #### Scenario: Caller targets an attachment directly
 - **WHEN** a caller reads `part = "section"`, `section = "2.1"` of an extracted attachment
@@ -76,6 +76,15 @@ The tools SHALL reject unknown top-level fields. `zotero_search_items` filters: 
 #### Scenario: Caller passes both forms
 - **WHEN** a caller passes `uri` with `attachment_key` or `part`
 - **THEN** the call is rejected as invalid
+
+#### Scenario: Pages longer than one response
+- **WHEN** a caller reads pages 3 to 9 and only pages 3 to 5 fit the response limit
+- **THEN** the text holds pages 3, 4 and 5 whole, `document.pages` is `{start: 3, end: 5}` and `document.next_page` is 6
+- **AND** no page's text is split between two responses
+
+#### Scenario: Figures of an attachment
+- **WHEN** a caller reads `part = "figures"`
+- **THEN** the text lists every figure and table with its page, caption and image URI, and no body text
 
 ### Requirement: Read outputs SHALL use a common structured envelope
 Every read tool SHALL return `summary`, `warnings` and `partial_failures` when not empty, and one primary field: `items` plus `page` for `zotero_search_items`, `items` for `zotero_get_items`, `collections` for `zotero_list_collections`, `tags` plus `page` for `zotero_list_tags`, `document` for `zotero_read_document`, whose `text` holds what was read. Read results SHALL NOT carry `context`.
@@ -133,7 +142,7 @@ The structured `context.source` field in every read-tool result SHALL identify t
 - **THEN** 30 results are returned and `next_offset` is absent
 
 ### Requirement: Item results SHALL be summaries
-Search results and `zotero_get_items` SHALL return one summary per item: key, citation key, title, creator summary, year, item type, DOI, collections (`key` and `name`), tag names, parent key of a child item, PDF attachments (key, title, page count when extracted, whether an extraction is cached, outline URI) and the `zotero://select` link. `include` SHALL add the full fields, notes, all attachment records and full text.
+Search results and `zotero_get_items` SHALL return one summary per item: key, citation key, title, creator summary, year, item type, DOI, collections (`key` and `name`), tag names, parent key of a child item, PDF attachments (key, title, page count when extracted, whether an extraction is cached, outline URI) and the `zotero://select` link. `include.fields` SHALL add the item's Zotero data: all of it for `true`, only the named fields for a list. `zotero_get_items` `include` SHALL also add notes, all attachment records and full text; search results SHALL NOT carry or describe these.
 
 #### Scenario: Summary of a paper with a PDF
 - **WHEN** an item with an extracted PDF attachment is returned
@@ -146,6 +155,10 @@ Search results and `zotero_get_items` SHALL return one summary per item: key, ci
 #### Scenario: Full fields on request
 - **WHEN** `zotero_get_items` is called with `include.fields = true`
 - **THEN** each summary also carries the item's complete Zotero data
+
+#### Scenario: Selected fields
+- **WHEN** `zotero_get_items` is called with `include.fields = ["volume", "pages"]`
+- **THEN** each summary's `fields` holds only those of the two the item has
 
 ### Requirement: Collections SHALL be listed as one tree
 `zotero_list_collections` SHALL return the library's collections as a tree in one call, each node with key, name, parent key, item count and children, without paging. `parent` SHALL return that collection's subtree and reject an unknown key. `include_trashed` SHALL be sent to Zotero.
@@ -170,7 +183,7 @@ Every accepted read-tool option SHALL be sent to Zotero as a query parameter or 
 - **THEN** the MCP rejects the request as invalid parameters before reading anything
 
 ### Requirement: Tool results SHALL be structured content with an output schema
-Every MCP tool SHALL declare an `outputSchema` derived from its result type and SHALL return its result as `structuredContent` conforming to that schema. `content` SHALL hold the same result as one JSON text block; for `zotero_read_document`, that copy SHALL leave out `document.text` and SHALL be followed by the text as a Markdown block.
+Every MCP tool SHALL declare an `outputSchema` derived from its result type and SHALL return its result as `structuredContent` conforming to that schema. `content` SHALL hold the same result as one JSON text block, except for `zotero_read_document`, whose `content` SHALL hold only the text read (and an image read as image content). Zotero's own nested records (`fields`, `notes`, `attachments`, `fulltext`) SHALL be described as plain JSON objects, not expanded field by field.
 
 #### Scenario: Client reads a tool result
 - **WHEN** a tool call succeeds
@@ -178,7 +191,7 @@ Every MCP tool SHALL declare an `outputSchema` derived from its result type and 
 
 #### Scenario: Client reads a document part
 - **WHEN** `zotero_read_document` returns a part
-- **THEN** `structuredContent.document.text` holds the part's Markdown, and `content` holds the JSON without the text followed by the Markdown
+- **THEN** `structuredContent.document.text` holds the part's Markdown, and `content` holds only that Markdown
 
 ### Requirement: Tool failures SHALL be error results
 A failure of a known tool SHALL be a tool result with `isError` and a text saying what failed and, when only the user can fix it, that. A call to an unknown tool SHALL stay a protocol error. A semantic search that the provider rate-limited through all retries SHALL say so and that it would have run without the limit.
